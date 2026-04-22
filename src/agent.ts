@@ -457,6 +457,27 @@ export async function runAgentWithRetry(
 
       // Don't retry past the limit
       if (attempt >= MAX_RETRIES) {
+        // Last resort: if we kept crashing while resuming a session,
+        // the session itself may be corrupt/expired. Try once more
+        // without a session ID (fresh session) before giving up.
+        if (err.category === 'subprocess_crash' && sessionId) {
+          logger.warn('Retries exhausted with session — trying fresh session as fallback');
+          onRetry?.(attempt + 1, err);
+          try {
+            return await runAgent(
+              message, undefined, onTyping, onProgress,
+              model, abortController, onStreamText,
+              mcpAllowlist,
+            );
+          } catch (freshErr) {
+            // Fresh session also failed — throw the original error
+            logger.error(
+              { originalCategory: err.category, freshError: (freshErr as Error)?.message },
+              'Fresh session fallback also failed',
+            );
+            throw err;
+          }
+        }
         throw err;
       }
 

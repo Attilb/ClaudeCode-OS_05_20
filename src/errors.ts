@@ -129,6 +129,19 @@ export function classifyError(err: unknown, contextTokens?: number): AgentError 
   const raw = err instanceof Error ? err : new Error(String(err));
   const text = raw.message;
 
+  // Session expired: Claude Code can't find the session we're trying to resume.
+  // This happens when session data is cleaned up or becomes corrupt.
+  // The only fix is to start a new session.
+  if (text.includes('No conversation found with session ID')) {
+    return new AgentError('subprocess_crash', {
+      shouldRetry: false,
+      shouldNewChat: true,
+      shouldSwitchModel: false,
+      retryAfterMs: 0,
+      userMessage: 'Session expired. Starting fresh...',
+    }, raw);
+  }
+
   // Context exhaustion: process exits with code 1 when context is full
   if (text.includes('exited with code 1') && contextTokens && contextTokens > 0) {
     return new AgentError('context_exhausted', {

@@ -142,6 +142,15 @@ Execute. Don't explain what you're about to do — just do it. When [YOUR NAME] 
 
 <!-- Add any other tools, directories, or services relevant to your setup here -->
 
+## Email Accounts (Google Workspace)
+
+Both accounts are accessible via the Gmail MCP tools. Do not ask which account to use. Match by context.
+
+| Account | Use for |
+|---------|---------|
+| `help@tourismtribe.com` | Tourism Tribe client work, TT platform, member comms |
+| `fabienne@wintle.com.au` | Personal, Velluto/MSGP, bills, non-TT business |
+
 ## Available Skills (invoke automatically when relevant)
 
 <!-- This table lists skills commonly available. Edit to match what you actually have

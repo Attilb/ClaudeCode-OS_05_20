@@ -1052,7 +1052,7 @@ async function reloadMeetingAfterRespawn(statusLabel, targetAgent) {
       return;
     }
 
-    var wsUrl = (window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host + '/ws/warroom';
+    var wsUrl = window.location.protocol === 'https:' ? 'wss://' + window.location.host.replace(/^dashboard./, 'warroom.') : 'ws://' + window.location.hostname + ':' + WARROOM_PORT;
     var WebSocketTransport = window.PipecatWarRoom.WebSocketTransport;
     var PipecatClient = window.PipecatWarRoom.PipecatClient;
     currentTransport = new WebSocketTransport({ wsUrl: wsUrl });
@@ -1375,7 +1375,7 @@ async function togglePin(agentId) {
       }
 
       // 5. Reconnect a fresh Pipecat client to the respawned server
-      var wsUrl = (window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host + '/ws/warroom';
+      var wsUrl = window.location.protocol === 'https:' ? 'wss://' + window.location.host.replace(/^dashboard./, 'warroom.') : 'ws://' + window.location.hostname + ':' + WARROOM_PORT;
       var WebSocketTransport = window.PipecatWarRoom.WebSocketTransport;
       var PipecatClient = window.PipecatWarRoom.PipecatClient;
       currentTransport = new WebSocketTransport({ wsUrl: wsUrl });
@@ -1650,7 +1650,7 @@ async function toggleMeeting() {
         return;
       }
 
-      var wsUrl = data.ws_url || ((window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host + '/ws/warroom');
+      var wsUrl = data.ws_url || (window.location.protocol === 'https:' ? 'wss://' + window.location.hostname.replace('dashboard.', 'warroom.') : 'ws://' + window.location.hostname + ':' + WARROOM_PORT);
 
       // Create the Pipecat client with WebSocket transport
       var WebSocketTransport = window.PipecatWarRoom.WebSocketTransport;
