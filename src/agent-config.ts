@@ -32,29 +32,33 @@ export interface AgentConfig {
 }
 
 /**
- * Resolve the directory for a given agent, checking CLAUDECLAW_CONFIG first,
- * then falling back to PROJECT_ROOT/agents/<id>.
+ * Resolve the directory for a given agent, checking PROJECT_ROOT first,
+ * then falling back to CLAUDECLAW_CONFIG/agents/<id>.
  */
 export function resolveAgentDir(agentId: string): string {
+  const repoDir = path.join(PROJECT_ROOT, 'agents', agentId);
+  if (fs.existsSync(path.join(repoDir, 'agent.yaml'))) {
+    return repoDir;
+  }
   const externalDir = path.join(CLAUDECLAW_CONFIG, 'agents', agentId);
   if (fs.existsSync(path.join(externalDir, 'agent.yaml'))) {
     return externalDir;
   }
-  return path.join(PROJECT_ROOT, 'agents', agentId);
+  return repoDir;
 }
 
 /**
  * Resolve the CLAUDE.md path for a given agent, checking CLAUDECLAW_CONFIG first,
- * then falling back to PROJECT_ROOT/agents/<id>/CLAUDE.md.
+ * then falling back to CLAUDECLAW_CONFIG/agents/<id>.CLAUDE.md.
  */
 export function resolveAgentClaudeMd(agentId: string): string | null {
-  const externalPath = path.join(CLAUDECLAW_CONFIG, 'agents', agentId, 'CLAUDE.md');
-  if (fs.existsSync(externalPath)) {
-    return externalPath;
-  }
   const repoPath = path.join(PROJECT_ROOT, 'agents', agentId, 'CLAUDE.md');
   if (fs.existsSync(repoPath)) {
     return repoPath;
+  }
+  const externalPath = path.join(CLAUDECLAW_CONFIG, 'agents', agentId, 'CLAUDE.md');
+  if (fs.existsSync(externalPath)) {
+    return externalPath;
   }
   return null;
 }
