@@ -865,7 +865,7 @@ export function createBot(): Bot {
     { command: 'lock', description: 'Lock session (requires PIN to unlock)' },
     { command: 'status', description: 'Show security status' },
   ];
-  const skillCommands = discoverSkillCommands();
+  const skillCommands = AGENT_ID === 'main' ? discoverSkillCommands() : [];
   const allCommands = [...builtInCommands, ...skillCommands].slice(0, 100); // Telegram limit: 100 commands
   bot.api.setMyCommands(allCommands)
     .then(() => logger.info({ count: skillCommands.length }, 'Registered %d skill commands with Telegram', skillCommands.length))
