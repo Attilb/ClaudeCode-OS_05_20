@@ -88,7 +88,8 @@ triggers: email, inbox, gmail
 Read and send emails.`,
     );
 
-    initSkillRegistry();
+    const skillsDir = path.join(tempGlobal, '.claude', 'skills');
+    initSkillRegistry([skillsDir]);
     const all = getAllSkills();
     // Should find at least the global skill
     const gmailSkill = all.find((s) => s.id === 'gmail');
@@ -101,10 +102,9 @@ Read and send emails.`,
   });
 
   it('handles missing skill directories gracefully', () => {
-    // Remove the skills dirs so there is nothing to scan
-    fs.rmSync(path.join(tempGlobal, '.claude', 'skills'), { recursive: true, force: true });
+    const emptyDir = path.join(tempGlobal, 'nonexistent-skills');
     // initSkillRegistry should not throw
-    expect(() => initSkillRegistry()).not.toThrow();
+    expect(() => initSkillRegistry([emptyDir])).not.toThrow();
     expect(getAllSkills()).toHaveLength(0);
   });
 });
@@ -126,7 +126,7 @@ triggers: schedule, meeting, calendar
 Create and manage events.`,
     );
 
-    initSkillRegistry();
+    initSkillRegistry([path.join(tempGlobal, '.claude', 'skills')]);
     const cal = getAllSkills().find((s) => s.id === 'calendar');
     expect(cal).toBeDefined();
     expect(cal!.name).toBe('Google Calendar');
@@ -147,7 +147,7 @@ Show outstanding tasks from the vault. Supports checkboxes.
 Run /todo to see tasks.`,
     );
 
-    initSkillRegistry();
+    initSkillRegistry([path.join(tempGlobal, '.claude', 'skills')]);
     const todo = getAllSkills().find((s) => s.id === 'todo');
     expect(todo).toBeDefined();
     expect(todo!.name).toBe('Task Manager');
@@ -161,7 +161,7 @@ Run /todo to see tasks.`,
       'Just some plain text content here.',
     );
 
-    initSkillRegistry();
+    initSkillRegistry([path.join(tempGlobal, '.claude', 'skills')]);
     const skill = getAllSkills().find((s) => s.id === 'my-skill');
     expect(skill).toBeDefined();
     expect(skill!.name).toBe('my-skill');
@@ -192,7 +192,7 @@ triggers: schedule, meeting, calendar
 ---`,
     );
 
-    initSkillRegistry();
+    initSkillRegistry([path.join(tempGlobal, '.claude', 'skills')]);
   });
 
   it('matches "check my email" to gmail skill', () => {
@@ -232,14 +232,14 @@ triggers: email
 ---`,
     );
 
-    initSkillRegistry();
+    initSkillRegistry([path.join(tempGlobal, '.claude', 'skills')]);
     const index = getSkillIndex();
     expect(index).toContain('gmail: Email management');
   });
 
   it('returns empty string when no skills', () => {
-    fs.rmSync(path.join(tempGlobal, '.claude', 'skills'), { recursive: true, force: true });
-    initSkillRegistry();
+    const emptyDir = path.join(tempGlobal, 'nonexistent-skills');
+    initSkillRegistry([emptyDir]);
     expect(getSkillIndex()).toBe('');
   });
 });
@@ -259,13 +259,13 @@ Full instructions here.`;
 
     writeSkill(path.join(tempGlobal, '.claude', 'skills'), 'gmail', content);
 
-    initSkillRegistry();
+    initSkillRegistry([path.join(tempGlobal, '.claude', 'skills')]);
     const instructions = getSkillInstructions('gmail');
     expect(instructions).toBe(content);
   });
 
   it('returns null for unknown skill ID', () => {
-    initSkillRegistry();
+    initSkillRegistry([path.join(tempGlobal, '.claude', 'skills')]);
     expect(getSkillInstructions('nonexistent')).toBeNull();
   });
 });

@@ -184,7 +184,7 @@ describe('file sending: mocked Grammy context', () => {
 
 describe('file sending: real Telegram API', () => {
   const { token, chatId } = loadEnv();
-  const canRunRealTests = !!(token && chatId);
+  const canRunRealTests = !!(token && chatId && process.env.RUN_INTEGRATION_TESTS === 'true');
 
   // Create a real temp file for the test
   let tmpFile: string;

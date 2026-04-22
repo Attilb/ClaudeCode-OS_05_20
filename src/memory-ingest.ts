@@ -2,6 +2,8 @@ import { generateContent, parseJsonResponse } from './gemini.js';
 import { cosineSimilarity, embedText } from './embeddings.js';
 import { getMemoriesWithEmbeddings, saveStructuredMemoryAtomic } from './db.js';
 import { logger } from './logger.js';
+import { appendFileSync, existsSync } from 'fs';
+import { join } from 'path';
 
 // Callback for notifying when a high-importance memory is created.
 // Set by bot.ts to send a Telegram notification.
@@ -16,13 +18,22 @@ interface ExtractionResult {
   entities: string[];
   topics: string[];
   importance: number;
+  type?: 'memory' | 'client_action';
+  client_slug?: string;
 }
 
-const EXTRACTION_PROMPT = `You are a memory extraction agent. Given a conversation exchange between a user and their AI assistant, decide if it contains information worth remembering LONG-TERM (weeks/months from now).
+// Base path for client ACTION_PLAN.md files
+const CLIENTS_BASE = join(process.env.HOME || '/Users/agent', 'Vault', 'Clients');
 
-The bar is HIGH. Most exchanges should be skipped. Only extract if a future conversation would go noticeably worse without this memory.
+const EXTRACTION_PROMPT = `You are a memory extraction agent. Given a conversation exchange between a user and their AI assistant, decide what to do with the information.
 
-SKIP (return {"skip": true}) if:
+There are THREE possible outcomes:
+
+1. SKIP (return {"skip": true}) — most exchanges should be skipped.
+2. MEMORY (return {"type": "memory", ...}) — a standing rule about how the assistant should behave.
+3. CLIENT ACTION (return {"type": "client_action", ...}) — a strategy, decision, or action item for a specific client project.
+
+## SKIP if:
 - The message is just an acknowledgment (ok, yes, no, got it, thanks, send it, do it)
 - It's a command with no lasting context (/chatid, /help, checkpoint, convolife, etc)
 - It's ephemeral task execution (send this email, check my calendar, read this message, draft a response, move these emails, fill out this form)
@@ -32,33 +43,38 @@ SKIP (return {"skip": true}) if:
 - It's a correction of a typo or minor instruction adjustment
 - It's asking for information or a status check ("how much did we make", "what's trending", "what time is it")
 - The assistant is SUMMARIZING what it just did ("I sent the messages", "Here's what I moved", "Done, here's your inbox")
-- The assistant is SUMMARIZING the session or recapping prior conversation. Session summaries are meta-information, not new facts.
-- It's form-filling, application steps, or draft iteration that won't matter once the form is submitted
-- It describes what the assistant sent/did/moved/drafted for the user (these are task logs, not memories)
+- The assistant is SUMMARIZING the session or recapping prior conversation
+- It's form-filling, application steps, or draft iteration
+- It describes what the assistant sent/did/moved/drafted for the user (task logs)
 - The exchange is about a specific person's one-time message or request that won't recur
 
-EXTRACT only if the exchange reveals:
-- User preferences or habits that apply GOING FORWARD (not just this one time)
-- Decisions or policies (how to handle X from now on)
-- Important relationships: WHO someone is and HOW the user relates to them (not what they said in one message)
+## MEMORY if the exchange reveals:
+- User preferences or habits that apply GOING FORWARD across all projects
 - Corrections to the assistant's behavior (feedback on approach)
-- Business rules or workflows that are STANDING RULES
+- Business rules or workflows that are STANDING RULES for the assistant
 - Recurring patterns or routines
 - Technical preferences or architectural decisions
+- How the assistant should operate (not what a client project should do)
 
-If extracting, return JSON:
-{
-  "skip": false,
-  "summary": "1-2 sentence summary focused on the LASTING FACT, not the conversation. Write as a rule or fact, not a narrative.",
-  "entities": ["entity1", "entity2"],
-  "topics": ["topic1", "topic2"],
-  "importance": 0.0-1.0
-}
+Return: {"skip": false, "type": "memory", "summary": "...", "entities": [], "topics": [], "importance": 0.0-1.0}
 
-Importance guide:
-- 0.8-1.0: Core identity, strong preferences, critical business rules, relationship dynamics
-- 0.5-0.7: Useful context, standing project decisions, moderate preferences, workflow patterns
-- 0.3-0.4: Borderline. If in doubt, skip. Only extract if you are confident this will matter in a future session.
+## CLIENT ACTION if the exchange reveals:
+- A strategy, positioning decision, or marketing approach for a specific client/project
+- A campaign idea, PR tactic, or content plan for a client
+- A key stakeholder, contact, or relationship relevant to a client project
+- A decision about how a specific product should be marketed or positioned
+- An action item or next step for a client project
+
+Return: {"skip": false, "type": "client_action", "client_slug": "slug", "summary": "...", "entities": [], "topics": []}
+
+Known client slugs: vel-msgp (Velluto Health / MySpecialistGP / ADHD platform), tourismtribe (Tourism Tribe / TT platform), callubri, clandulla-cottages, club-boutique-hotel, country-mile-escape, dlk-advisory, dubbo-region, koe-tc, lakestclair, lonsdale-palms, luxurykimberley, mrps, parktours, rocks-walking-tours, visitagnes1770, 1770larctours.com.au.
+
+If you can't determine the client slug, use "unknown".
+
+Importance guide (memory only):
+- 0.8-1.0: Core identity, strong preferences, critical business rules
+- 0.5-0.7: Useful context, standing decisions, moderate preferences
+- 0.3-0.4: Borderline. If in doubt, skip.
 
 User message: {USER_MESSAGE}
 Assistant response: {ASSISTANT_RESPONSE}`;
@@ -88,14 +104,43 @@ export async function ingestConversationTurn(
     if (!result || result.skip) return false;
 
     // Validate required fields
-    if (!result.summary || typeof result.importance !== 'number') {
-      logger.warn({ result }, 'Gemini extraction missing required fields');
+    if (!result.summary) {
+      logger.warn({ result }, 'Gemini extraction missing summary');
+      return false;
+    }
+
+    // Route client actions to ACTION_PLAN.md
+    if (result.type === 'client_action') {
+      const slug = result.client_slug || 'unknown';
+      const actionPlanPath = join(CLIENTS_BASE, slug, 'ACTION_PLAN.md');
+
+      if (slug === 'unknown' || !existsSync(actionPlanPath)) {
+        logger.warn({ slug, summary: result.summary.slice(0, 80) }, 'Client action for unknown/missing client, skipping');
+        return false;
+      }
+
+      const today = new Date().toISOString().slice(0, 10);
+      const entry = `\n| ${today} | Auto | ${result.summary} |`;
+
+      try {
+        appendFileSync(actionPlanPath, entry, 'utf-8');
+        logger.info(
+          { slug, summary: result.summary.slice(0, 80) },
+          'Client action appended to ACTION_PLAN.md',
+        );
+      } catch (writeErr) {
+        logger.error({ err: writeErr, slug }, 'Failed to append client action');
+      }
+      return true;
+    }
+
+    // Memory path: validate importance
+    if (typeof result.importance !== 'number') {
+      logger.warn({ result }, 'Gemini extraction missing importance for memory');
       return false;
     }
 
     // Hard filter: only save memories with meaningful importance.
-    // 0.5 threshold ensures only genuinely useful context gets through.
-    // The 0.3-0.4 tier was almost entirely noise (task logs, form steps).
     if (result.importance < 0.5) return false;
 
     // Clamp importance to valid range

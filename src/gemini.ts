@@ -16,8 +16,7 @@ function getClient(): GoogleGenAI {
 
 /**
  * Generate text content via Gemini.
- * Defaults to gemini-2.5-flash. Google's free tier on 2.0 models was retired
- * in 2026; 2.5-flash is the current flash-tier default with the same API shape.
+ * Defaults to gemini-2.5-flash for speed and cost efficiency.
  */
 export async function generateContent(
   prompt: string,

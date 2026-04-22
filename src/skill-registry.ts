@@ -196,8 +196,14 @@ function scanDirectory(dir: string): void {
  * Scan skills/ (relative to project root) and ~/.claude/skills/ to
  * populate the registry. Safe to call multiple times; clears previous state.
  */
-export function initSkillRegistry(): void {
+export function initSkillRegistry(overrideDirs?: string[]): void {
   skills.clear();
+
+  if (overrideDirs) {
+    for (const dir of overrideDirs) scanDirectory(dir);
+    logger.info({ count: skills.size }, 'Skill registry initialized (override dirs)');
+    return;
+  }
 
   // Find project root by walking up from this file looking for CLAUDE.md
   let projectRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
@@ -208,7 +214,8 @@ export function initSkillRegistry(): void {
   }
 
   const projectSkillsDir = path.join(projectRoot, 'skills');
-  const globalSkillsDir = path.join(os.homedir(), '.claude', 'skills');
+  const homeDir = process.env.HOME || os.homedir();
+  const globalSkillsDir = path.join(homeDir, '.claude', 'skills');
 
   // Scan project skills first (they take priority)
   scanDirectory(projectSkillsDir);
