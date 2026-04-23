@@ -319,16 +319,14 @@ export function createSignalBot(): SignalBot {
           delegation.prompt,
           chatId,
           AGENT_ID,
-          async (progressMsg) => {
-            emitChatEvent({ type: 'progress', chatId, description: progressMsg });
-            await sendMessage(chatId, progressMsg);
-          },
         );
-        const text = result.text?.trim() || 'Agent completed with no output.';
-        const header = `[${result.agentId} — ${Math.round(result.durationMs / 1000)}s]`;
-        saveConversationTurn(chatId, delegation.prompt, text, undefined, delegation.agentId);
-        emitChatEvent({ type: 'assistant_message', chatId, content: text, source: 'signal' });
-        await sendMessage(chatId, `${header}\n\n${text}`);
+        // Delegation is now async: delegateToAgent queues a mission_task and
+        // returns an acknowledgement immediately. The specialist's own
+        // scheduler picks it up and delivers the actual result via its
+        // sendToPrimary — keeping main responsive for follow-up messages.
+        const ackText = result.text ?? `${delegation.agentId} queued.`;
+        emitChatEvent({ type: 'assistant_message', chatId, content: ackText, source: 'signal' });
+        await sendMessage(chatId, ackText);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logger.error({ err, agentId: delegation.agentId }, 'Delegation failed');
@@ -755,9 +753,17 @@ export function createSignalBot(): SignalBot {
   return {
     async start(): Promise<void> {
       await rpc.connect();
-      rpc.on('message', (msg) => void onMessage(msg).catch((err) => logger.error({ err }, 'onMessage threw')));
+      // Only the main agent subscribes to incoming Signal messages. Specialist
+      // agents (research, comms, content, ops) still need `rpc.connect()` so
+      // their scheduler/mission-task completions can call sendToPrimary(), but
+      // they must NOT process inbound messages or every message Q sends would
+      // trigger 5 parallel replies. Delegation to specialists happens via the
+      // mission_tasks queue (main's orchestrator → claimNextMissionTask).
+      if (AGENT_ID === 'main') {
+        rpc.on('message', (msg) => void onMessage(msg).catch((err) => logger.error({ err }, 'onMessage threw')));
+      }
       logger.info(
-        { host: SIGNAL_RPC_HOST, port: SIGNAL_RPC_PORT, account: SIGNAL_PHONE_NUMBER },
+        { host: SIGNAL_RPC_HOST, port: SIGNAL_RPC_PORT, account: SIGNAL_PHONE_NUMBER, agentId: AGENT_ID, inboundReceive: AGENT_ID === 'main' },
         'Signal bot connected to signal-cli daemon',
       );
     },

@@ -2,12 +2,11 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
-import { runAgent, UsageInfo } from './agent.js';
-import { loadAgentConfig, listAgentIds, resolveAgentClaudeMd } from './agent-config.js';
+import { UsageInfo } from './agent.js';
+import { loadAgentConfig, listAgentIds } from './agent-config.js';
 import { PROJECT_ROOT } from './config.js';
-import { logToHiveMind, createInterAgentTask, completeInterAgentTask } from './db.js';
+import { logToHiveMind, createMissionTask } from './db.js';
 import { logger } from './logger.js';
-import { buildMemoryContext } from './memory.js';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -30,8 +29,12 @@ export interface AgentInfo {
 /** Cache of available agents loaded at startup. */
 let agentRegistry: AgentInfo[] = [];
 
-/** Default timeout for a delegated task (5 minutes). */
-const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
+/** Default timeout for a delegated task (15 min). Deep research with many
+ *  tool calls (perplexity + brightdata + paper syntheses) regularly needs
+ *  5-10 min; 15 min gives headroom without letting runaway loops bleed.
+ *  Override per-call via the `timeoutMs` argument.
+ */
+const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 
 /**
  * Read the shared responsibility map (AGENTS.md) once per process.
@@ -158,105 +161,55 @@ export async function delegateToAgent(
     );
   }
 
+  // Queue the delegation as an async mission_task. The target agent's own
+  // process picks it up via scheduler poll (2-30s) and delivers the result
+  // to the chat via its own sendToPrimary. This keeps main responsive during
+  // long-running work (deep research, multi-step shop ops) and enables
+  // multi-agent parallelism (War Room, concurrent specialists).
+  //
+  // The prompt is wrapped with the shared responsibility map + agent system
+  // prompt so the specialist sees the same context it would have had in the
+  // synchronous path. Memory context is built by the scheduler at dispatch
+  // time (see scheduler.ts) so we don't duplicate it here.
   const taskId = crypto.randomUUID();
-  const start = Date.now();
+  const title = prompt.slice(0, 80).replace(/\n/g, ' ');
 
-  // Record the task
-  createInterAgentTask(taskId, fromAgent, agentId, chatId, prompt);
+  const sharedMap = loadSharedResponsibilityMap();
+  const contextParts: string[] = [];
+  if (sharedMap) {
+    contextParts.push(
+      `[Shared responsibility map — AGENTS.md]\n${sharedMap}\n[End shared map]`,
+    );
+  }
+  contextParts.push(prompt);
+  const wrappedPrompt = contextParts.join('\n\n');
+
+  createMissionTask(
+    taskId,
+    title,
+    wrappedPrompt,
+    agentId,
+    fromAgent,
+    8, // high priority — user-initiated delegation beats scheduled tasks
+    timeoutMs,
+    'async',
+    chatId,
+  );
+
   logToHiveMind(
     fromAgent,
     chatId,
     'delegate',
-    `Delegated to ${agentId}: ${prompt.slice(0, 100)}`,
+    `Queued for ${agentId}: ${prompt.slice(0, 100)}`,
   );
 
-  onProgress?.(`Delegating to ${agent.name}...`);
+  onProgress?.(`Queued for ${agent.name}`);
 
-  try {
-    // Load agent config to get its system prompt and MCP allowlist
-    const agentConfig = loadAgentConfig(agentId);
-    const claudeMdPath = resolveAgentClaudeMd(agentId);
-    let systemPrompt = '';
-    if (claudeMdPath) {
-      try {
-        systemPrompt = fs.readFileSync(claudeMdPath, 'utf-8');
-      } catch {
-        // No CLAUDE.md for this agent — that's fine
-      }
-    }
-
-    // Build memory context for the delegated agent
-    const { contextText: memCtx } = await buildMemoryContext(chatId, prompt, agentId);
-
-    // Build the delegated prompt with agent role context + shared map + memory
-    const contextParts: string[] = [];
-    const sharedMap = loadSharedResponsibilityMap();
-    if (sharedMap) {
-      contextParts.push(
-        `[Shared responsibility map — AGENTS.md]\n${sharedMap}\n[End shared map]`,
-      );
-    }
-    if (systemPrompt) {
-      contextParts.push(`[Agent role — follow these instructions]\n${systemPrompt}\n[End agent role]`);
-    }
-    if (memCtx) {
-      contextParts.push(memCtx);
-    }
-    contextParts.push(prompt);
-    const fullPrompt = contextParts.join('\n\n');
-
-    // Create an AbortController with timeout
-    const abortCtrl = new AbortController();
-    const timer = setTimeout(() => abortCtrl.abort(), timeoutMs);
-
-    try {
-      const result = await runAgent(
-        fullPrompt,
-        undefined, // fresh session for each delegation
-        () => {}, // no typing indicator needed for sub-delegation
-        undefined, // no progress callback for inner agent
-        undefined, // use default model
-        abortCtrl,
-        undefined, // no streaming for delegation
-        agentConfig.mcpServers,
-      );
-
-      clearTimeout(timer);
-
-      const durationMs = Date.now() - start;
-      completeInterAgentTask(taskId, 'completed', result.text);
-      logToHiveMind(
-        agentId,
-        chatId,
-        'delegate_result',
-        `Completed delegation from ${fromAgent}: ${(result.text ?? '').slice(0, 120)}`,
-      );
-
-      onProgress?.(
-        `${agent.name} completed (${Math.round(durationMs / 1000)}s)`,
-      );
-
-      return {
-        agentId,
-        text: result.text,
-        usage: result.usage,
-        taskId,
-        durationMs,
-      };
-    } catch (innerErr) {
-      clearTimeout(timer);
-      throw innerErr;
-    }
-  } catch (err) {
-    const durationMs = Date.now() - start;
-    const errMsg = err instanceof Error ? err.message : String(err);
-    completeInterAgentTask(taskId, 'failed', errMsg);
-    logToHiveMind(
-      agentId,
-      chatId,
-      'delegate_error',
-      `Delegation from ${fromAgent} failed: ${errMsg.slice(0, 120)}`,
-    );
-    throw err;
-  }
+  return {
+    agentId,
+    text: `OK, ${agent.name} arbeitet dran. Meldung kommt, sobald fertig.`,
+    usage: null,
+    taskId,
+    durationMs: 0,
+  };
 }

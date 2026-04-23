@@ -3,6 +3,7 @@ import { CronExpressionParser } from 'cron-parser';
 import {
   AGENT_ID,
   ALLOWED_CHAT_ID,
+  MESSENGER_TYPE,
   MISSION_TIMEOUT_MS,
   agentDefaultModel,
   agentMcpAllowlist,
@@ -268,14 +269,25 @@ async function runDueMissionTasks(): Promise<boolean> {
           logConversationTurn(mission.chat_id, 'user', mission.prompt, turnSession, schedulerAgentId);
           logConversationTurn(mission.chat_id, 'assistant', text, turnSession, schedulerAgentId);
         } else {
-          // Async mission: existing behavior — Telegram relay + ALLOWED_CHAT_ID log.
-          for (const chunk of splitMessage(formatForTelegram(text))) {
+          // Async mission: relay result via the messenger. Telegram keeps
+          // HTML formatting; Signal needs plain text because sendToPrimary
+          // feeds it directly to signal-cli without parse_mode.
+          // Delegated tasks (mission.chat_id set) get a [agent] header so
+          // Niko can tell it's the specialist's completion, not an ambient
+          // scheduler ping. Header is suppressed for self-scheduled tasks
+          // where the header would be redundant noise.
+          const hasOriginChat = !!mission.chat_id;
+          const header = hasOriginChat ? `[${schedulerAgentId}]` : '';
+          const body = header ? `${header}\n\n${text}` : text;
+          const formatted = MESSENGER_TYPE === 'signal' ? body : formatForTelegram(body);
+          for (const chunk of splitMessage(formatted)) {
             await sender(chunk);
           }
-          if (ALLOWED_CHAT_ID) {
-            const activeSession = getSession(ALLOWED_CHAT_ID, schedulerAgentId);
-            logConversationTurn(ALLOWED_CHAT_ID, 'user', '[Mission task: ' + mission.title + ']: ' + mission.prompt, activeSession ?? undefined, schedulerAgentId);
-            logConversationTurn(ALLOWED_CHAT_ID, 'assistant', text, activeSession ?? undefined, schedulerAgentId);
+          const logChatId = mission.chat_id ?? ALLOWED_CHAT_ID;
+          if (logChatId) {
+            const activeSession = getSession(logChatId, schedulerAgentId);
+            logConversationTurn(logChatId, 'user', '[Mission task: ' + mission.title + ']: ' + mission.prompt, activeSession ?? undefined, schedulerAgentId);
+            logConversationTurn(logChatId, 'assistant', text, activeSession ?? undefined, schedulerAgentId);
           }
         }
       }

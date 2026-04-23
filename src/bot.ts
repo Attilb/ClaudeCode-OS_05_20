@@ -440,25 +440,13 @@ async function handleMessage(ctx: Context, message: string, forceVoiceReply = fa
         delegation.prompt,
         chatIdStr,
         AGENT_ID,
-        (progressMsg) => {
-          emitChatEvent({ type: 'progress', chatId: chatIdStr, description: progressMsg });
-          void ctx.reply(progressMsg).catch(() => {});
-        },
       );
-
-      const response = delegationResult.text?.trim() || 'Agent completed with no output.';
-      const header = `[${delegationResult.agentId} — ${Math.round(delegationResult.durationMs / 1000)}s]`;
-
-      if (!skipLog) {
-        // Attribute to the delegated agent, not the caller, so memories
-        // created from this conversation are tagged with the correct agent.
-        saveConversationTurn(chatIdStr, delegation.prompt, response, undefined, delegation.agentId);
-      }
-      emitChatEvent({ type: 'assistant_message', chatId: chatIdStr, content: response, source: 'telegram' });
-
-      for (const part of splitMessage(formatForTelegram(`${header}\n\n${response}`))) {
-        await ctx.reply(part, { parse_mode: 'HTML' });
-      }
+      // Delegation is now async: delegateToAgent queues a mission_task and
+      // returns an acknowledgement immediately. The specialist's scheduler
+      // picks it up and delivers the actual result via its sendToPrimary.
+      const ackText = delegationResult.text ?? `${delegation.agentId} queued.`;
+      emitChatEvent({ type: 'assistant_message', chatId: chatIdStr, content: ackText, source: 'telegram' });
+      await ctx.reply(ackText);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       logger.error({ err, agentId: delegation.agentId }, 'Delegation failed');
