@@ -767,50 +767,65 @@ async function handleMessage(ctx: Context, message: string, forceVoiceReply = fa
 
 /**
  * Auto-discover user-invocable skills from ~/.claude/skills/.
- * Reads SKILL.md frontmatter for name + description when user_invocable: true.
+ * Scans recursively into category subfolders (one level deep).
+ * Accepts both user-invocable and user_invocable frontmatter forms.
  */
 function discoverSkillCommands(): Array<{ command: string; description: string }> {
   const skillsDir = path.join(os.homedir(), '.claude', 'skills');
   const commands: Array<{ command: string; description: string }> = [];
 
-  let entries: string[];
-  try {
-    entries = fs.readdirSync(skillsDir);
-  } catch {
-    return commands;
-  }
-
-  for (const entry of entries) {
-    const skillFile = path.join(skillsDir, entry, 'SKILL.md');
-    if (!fs.existsSync(skillFile)) continue;
-
+  function parseSkillFile(skillFile: string): void {
     try {
       const content = fs.readFileSync(skillFile, 'utf-8');
-
-      // Parse YAML frontmatter between --- delimiters
       const fmMatch = content.match(/^---\n([\s\S]*?)\n---/);
-      if (!fmMatch) continue;
-
+      if (!fmMatch) return;
       const fm = fmMatch[1];
 
-      // Check user_invocable: true
-      if (!/user_invocable:\s*true/i.test(fm)) continue;
+      // Accept both user-invocable and user_invocable
+      if (!/user[-_]invocable:\s*true/i.test(fm)) return;
 
-      // Extract name
       const nameMatch = fm.match(/^name:\s*(.+)$/m);
-      if (!nameMatch) continue;
-      const name = nameMatch[1].trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
-      if (!name) continue;
+      if (!nameMatch) return;
+      const name = nameMatch[1].trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      if (!name) return;
 
-      // Extract description (truncate to 256 chars for Telegram limit)
+      // Already registered (top-level takes priority)
+      if (commands.find(c => c.command === name)) return;
+
       const descMatch = fm.match(/^description:\s*(.+)$/m);
-      const desc = descMatch
-        ? descMatch[1].trim().slice(0, 256)
-        : `Run the ${name} skill`;
+      const desc = descMatch ? descMatch[1].trim().slice(0, 256) : `Run the ${name} skill`;
 
       commands.push({ command: name, description: desc });
     } catch {
       // Skip malformed skill files
+    }
+  }
+
+  let topEntries: string[];
+  try {
+    topEntries = fs.readdirSync(skillsDir);
+  } catch {
+    return commands;
+  }
+
+  for (const entry of topEntries) {
+    const entryPath = path.join(skillsDir, entry);
+    const directSkill = path.join(entryPath, 'SKILL.md');
+
+    if (fs.existsSync(directSkill)) {
+      // Top-level skill folder
+      parseSkillFile(directSkill);
+    } else {
+      // Possible category subfolder -- scan one level deeper
+      try {
+        if (!fs.statSync(entryPath).isDirectory()) continue;
+        for (const sub of fs.readdirSync(entryPath)) {
+          const nestedSkill = path.join(entryPath, sub, 'SKILL.md');
+          if (fs.existsSync(nestedSkill)) parseSkillFile(nestedSkill);
+        }
+      } catch {
+        // Skip unreadable entries
+      }
     }
   }
 
