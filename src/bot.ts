@@ -18,6 +18,7 @@ import {
   activeBotToken,
   agentDefaultModel,
   agentMcpAllowlist,
+  agentSkillsAllowlist,
   agentSystemPrompt,
   TYPING_REFRESH_MS,
   AGENT_TIMEOUT_MS,
@@ -772,9 +773,12 @@ async function handleMessage(ctx: Context, message: string, forceVoiceReply = fa
  * Scans recursively into category subfolders (one level deep).
  * Accepts both user-invocable and user_invocable frontmatter forms.
  */
-function discoverSkillCommands(): Array<{ command: string; description: string }> {
+function discoverSkillCommands(allowlist?: string[]): Array<{ command: string; description: string }> {
   const skillsDir = path.join(os.homedir(), '.claude', 'skills');
   const commands: Array<{ command: string; description: string }> = [];
+  const allow = allowlist && allowlist.length > 0
+    ? new Set(allowlist.map((s) => s.toLowerCase()))
+    : null;
 
   function parseSkillFile(skillFile: string): void {
     try {
@@ -884,8 +888,11 @@ export function createBot(): Bot {
   ];
   const skillCommands = AGENT_ID === 'main' ? discoverSkillCommands() : [];
   const allCommands = [...builtInCommands, ...skillCommands].slice(0, 100); // Telegram limit: 100 commands
+  // Cache for deterministic slash-command dispatch in the text handler.
+  // Lowercased, no leading slash.
+  const userInvocableSkills = new Set<string>(skillCommands.map((s) => s.command));
   bot.api.setMyCommands(allCommands)
-    .then(() => logger.info({ count: skillCommands.length }, 'Registered %d skill commands with Telegram', skillCommands.length))
+    .then(() => logger.info({ count: skillCommands.length, allowlisted: !!agentSkillsAllowlist }, 'Registered %d skill commands with Telegram', skillCommands.length))
     .catch((err) => logger.warn({ err }, 'Failed to register bot commands with Telegram'));
 
   // /help — list available commands
@@ -1280,8 +1287,32 @@ export function createBot(): Bot {
     const chatIdStr = ctx.chat!.id.toString();
 
     if (text.startsWith('/')) {
-      const cmd = text.split(/[\s@]/)[0].toLowerCase();
-      if (OWN_COMMANDS.has(cmd)) return; // already handled by bot.command() above
+      const firstToken = text.split(/[\s@]/)[0].toLowerCase();
+      if (OWN_COMMANDS.has(firstToken)) return; // already handled by bot.command() above
+
+      // Deterministic skill dispatch: if the slash command matches a
+      // user-invocable skill (optionally filtered by agent.yaml's
+      // skills_allowlist), rewrite the prompt to an explicit Skill-tool
+      // directive instead of hoping the agent loop infers intent.
+      const skillName = firstToken.slice(1).split('@')[0];
+      if (skillName && userInvocableSkills.has(skillName)) {
+        if (!isAuthorised(ctx.chat!.id)) return;
+        if (isLocked()) {
+          if (unlock(text)) {
+            await ctx.reply('Unlocked. Session active.');
+          } else {
+            await ctx.reply('Session locked. Send your PIN to unlock.');
+          }
+          return;
+        }
+        touchActivity();
+        const rawArgs = text.slice(firstToken.length).trim();
+        const directive = rawArgs
+          ? `Invoke the \`${skillName}\` skill now via the Skill tool. Follow its SKILL.md instructions exactly. Do not ask for confirmation. Arguments: ${rawArgs}`
+          : `Invoke the \`${skillName}\` skill now via the Skill tool. Follow its SKILL.md instructions exactly. Do not ask for confirmation.`;
+        messageQueue.enqueue(chatIdStr, () => handleMessage(ctx, directive));
+        return;
+      }
     }
 
     // ── Security: kill phrase + lock check (before any state machines) ──
