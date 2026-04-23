@@ -358,7 +358,28 @@ export function startDashboard(botApi?: Api<RawApi>): void {
   // src/index.ts brings up a fresh one with whatever config files
   // (voices.json, pin file, etc.) we just wrote. Runs in the background
   // so the HTTP response doesn't block on the respawn.
+  //
+  // Debounce: Pipecat cold-boot takes ~5s (smart-turn model load + Gemini
+  // Live connect). A second kill during that window forces another cold
+  // boot and the frontend's WS reconnect races the handshake, producing
+  // "EOFError: stream ends after 0 bytes" in the Python log and a generic
+  // "Error: error" in the UI. Suppressing closely-spaced kills lets the
+  // server finish coming up; the pin file is already updated on disk so
+  // the running server will see the new agent on the next meeting start.
+  let lastKillMs = 0;
+  const KILL_COOLDOWN_MS = 5000;
+
   async function killWarroomAsync(reason: string): Promise<number[]> {
+    const now = Date.now();
+    const sinceLast = now - lastKillMs;
+    if (sinceLast < KILL_COOLDOWN_MS) {
+      logger.info(
+        { reason, sinceLastKillMs: sinceLast, cooldownMs: KILL_COOLDOWN_MS },
+        'Skipping warroom kill — respawn cooldown active',
+      );
+      return [];
+    }
+    lastKillMs = now;
     try {
       const { spawn } = await import('child_process');
       const pids: number[] = await new Promise((resolve) => {

@@ -1,3 +1,4 @@
+import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 
@@ -7,6 +8,41 @@ import { AGENT_MAX_TURNS, PROJECT_ROOT, agentCwd } from './config.js';
 import { readEnvFile } from './env.js';
 import { classifyError, AgentError } from './errors.js';
 import { logger } from './logger.js';
+
+// Block at session start if workspace/google-tasks-open.md is older than
+// GTASKS_STALENESS_MIN minutes (default 30). The launchd daemon
+// com.claudeclaw.gtasks-sync normally keeps it fresh every 15 min; this is
+// the safety net for when the Mac was asleep or the daemon is disabled.
+function refreshGoogleTasksIfStale(): void {
+  const home = process.env.HOME ?? '';
+  const projectRoot = agentCwd ?? PROJECT_ROOT;
+  const cache = path.join(projectRoot, 'workspace', 'google-tasks-open.md');
+  const maxAgeMin = Number(process.env.GTASKS_STALENESS_MIN ?? 30);
+  if (!Number.isFinite(maxAgeMin) || maxAgeMin <= 0) return;
+
+  let needsRefresh = false;
+  try {
+    const mtime = fs.statSync(cache).mtimeMs;
+    needsRefresh = Date.now() - mtime > maxAgeMin * 60_000;
+  } catch {
+    // Cache missing → refresh.
+    needsRefresh = true;
+  }
+  if (!needsRefresh) return;
+
+  const python = path.join(home, '.venv', 'bin', 'python3');
+  const script = path.join(home, '.config', 'gtasks', 'gtasks.py');
+  try {
+    execSync(`${python} ${script} refresh`, {
+      timeout: 10_000,
+      env: { ...process.env, CLAUDECLAW_DIR: projectRoot },
+      stdio: 'ignore',
+    });
+    logger.info('google-tasks cache refreshed (stale-on-read)');
+  } catch (e) {
+    logger.warn({ err: (e as Error).message }, 'google-tasks stale refresh skipped');
+  }
+}
 
 // ── MCP server loading ──────────────────────────────────────────────
 // The Agent SDK's settingSources loads CLAUDE.md and permissions from
@@ -30,10 +66,17 @@ export interface McpStdioConfig {
 export function loadMcpServers(allowlist?: string[], projectCwd?: string): Record<string, McpStdioConfig> {
   const merged: Record<string, McpStdioConfig> = {};
 
-  // Load from project settings (.claude/settings.json in cwd). `projectCwd`
-  // lets callers (e.g. the voice bridge) target a specific sub-agent's
-  // settings file without needing the module-level `agentCwd` to be set.
-  const projectSettings = path.join(projectCwd ?? agentCwd ?? PROJECT_ROOT, '.claude', 'settings.json');
+  // Load from project settings — always from PROJECT_ROOT, not agentCwd.
+  // agentCwd points at an agent's config directory (e.g. ~/.claudeclaw/agents/
+  // <id>) which holds agent.yaml and CLAUDE.md but never a .claude/settings
+  // .json; the only real settings.json lives at PROJECT_ROOT. When specialist
+  // processes dispatched the fallback to agentCwd here, settings.json was
+  // silently missing, the allowlist filtered against an empty merged map, and
+  // runAgent launched Claude with zero MCP servers — causing scheduled tasks
+  // and async mission_tasks to hang without access to their configured tools.
+  // `projectCwd` is still honored so callers (e.g. voice bridge) can target a
+  // sub-project settings file explicitly.
+  const projectSettings = path.join(projectCwd ?? PROJECT_ROOT, '.claude', 'settings.json');
   // Load from user settings (~/.claude/settings.json)
   const userSettings = path.join(
     process.env.HOME ?? '/tmp',
@@ -233,6 +276,9 @@ export async function runAgent(
 
     // SDK Options.mcpServers expects Record<string, McpServerConfig>
     const mcpServerSpecs = mcpServerNames.length > 0 ? mcpServers : undefined;
+
+    // Keep the Google Tasks cache fresh before Claude reads CLAUDE.md on init.
+    refreshGoogleTasksIfStale();
 
     for await (const event of query({
       prompt: singleTurn(message),

@@ -751,7 +751,7 @@ async function openPinnedDrawer() {
   document.getElementById('drawer').classList.add('open');
   document.body.style.overflow = 'hidden';
   try {
-    var data = await api('/api/memories/pinned?chatId=' + CHAT_ID);
+    var data = await api('/api/memories/pinned?chatId=' + encodeURIComponent(CHAT_ID));
     var mems = data.memories || [];
     document.getElementById('drawer-count').textContent = mems.length + ' pinned';
     if (mems.length === 0) {
@@ -774,7 +774,7 @@ async function openInsightsDrawer() {
   document.getElementById('drawer').classList.add('open');
   document.body.style.overflow = 'hidden';
   try {
-    var data = await api('/api/memories?chatId=' + CHAT_ID);
+    var data = await api('/api/memories?chatId=' + encodeURIComponent(CHAT_ID));
     var insights = data.consolidations || [];
     document.getElementById('drawer-count').textContent = insights.length + ' insights';
     if (insights.length === 0) {
@@ -795,7 +795,7 @@ async function openInsightsDrawer() {
 }
 
 async function loadDrawerPage() {
-  const data = await api('/api/memories/list?chatId=' + CHAT_ID + '&sort=importance&limit=' + DRAWER_PAGE + '&offset=' + drawerOffset);
+  const data = await api('/api/memories/list?chatId=' + encodeURIComponent(CHAT_ID) + '&sort=importance&limit=' + DRAWER_PAGE + '&offset=' + drawerOffset);
   drawerTotal = data.total;
   const body = document.getElementById('drawer-body');
   if (drawerOffset === 0) body.innerHTML = '';
@@ -924,7 +924,7 @@ function renderTopics(topicsJson) {
 
 async function loadMemories() {
   try {
-    const data = await api('/api/memories?chatId=' + CHAT_ID);
+    const data = await api('/api/memories?chatId=' + encodeURIComponent(CHAT_ID));
     document.getElementById('mem-total').textContent = data.stats.total;
     document.getElementById('mem-consolidations').textContent = data.stats.consolidations;
     document.getElementById('mem-pinned').textContent = data.stats.pinned || '0';
@@ -1003,7 +1003,7 @@ function drawGauge(pct) {
 
 async function loadHealth() {
   try {
-    const data = await api('/api/health?chatId=' + CHAT_ID);
+    const data = await api('/api/health?chatId=' + encodeURIComponent(CHAT_ID));
     drawGauge(data.contextPct);
     document.getElementById('health-turns').textContent = data.turns;
     document.getElementById('health-compactions').textContent = data.compactions;
@@ -1027,7 +1027,7 @@ async function loadHealth() {
 
 async function loadTokens() {
   try {
-    const data = await api('/api/tokens?chatId=' + CHAT_ID);
+    const data = await api('/api/tokens?chatId=' + encodeURIComponent(CHAT_ID));
     var todayTok = (data.stats.todayInput || 0) + (data.stats.todayOutput || 0);
     document.getElementById('token-today-cost').textContent = todayTok > 1000 ? Math.round(todayTok / 1000).toLocaleString() + 'k' : todayTok.toString();
     document.getElementById('token-today-turns').textContent = data.stats.todayTurns;
@@ -1048,8 +1048,6 @@ async function loadTokens() {
       });
     }
 
-    // Cache doughnut
-    if (cacheChart) cacheChart.destroy();
   } catch(e) {
     console.error('Token load error', e);
   }
@@ -1091,7 +1089,7 @@ function copyCode(btn) {
 
 async function loadInfo() {
   try {
-    const r = await fetch(BASE + '/api/info?token=' + TOKEN + '&chatId=' + CHAT_ID);
+    const r = await fetch(BASE + '/api/info?token=' + TOKEN + '&chatId=' + encodeURIComponent(CHAT_ID));
     const d = await r.json();
     const el = document.getElementById('bot-info');
     const parts = [];
@@ -1773,7 +1771,7 @@ async function toggleAgentDetail(agentId) {
     var results = await Promise.all([
       api('/api/agents/' + agentId + '/tasks'),
       api('/api/hive-mind?agent=' + agentId + '&limit=8'),
-      api('/api/agents/' + agentId + '/conversation?chatId=' + CHAT_ID + '&limit=6'),
+      api('/api/agents/' + agentId + '/conversation?chatId=' + encodeURIComponent(CHAT_ID) + '&limit=6'),
     ]);
     var tasks = results[0], hive = results[1], convo = results[2];
     var html = '';
@@ -2341,9 +2339,9 @@ function toggleSectionBlur(section) {
 async function loadSummary() {
   try {
     const [tokens, agents, mems] = await Promise.all([
-      api('/api/tokens?chatId=' + CHAT_ID),
+      api('/api/tokens?chatId=' + encodeURIComponent(CHAT_ID)),
       api('/api/agents'),
-      api('/api/memories?chatId=' + CHAT_ID),
+      api('/api/memories?chatId=' + encodeURIComponent(CHAT_ID)),
     ]);
     const bar = document.getElementById('summary-bar');
     bar.style.display = '';
@@ -2995,7 +2993,7 @@ async function loadSessionInfo() {
   try {
     const agentId = activeAgentTab === 'all' ? 'main' : activeAgentTab;
     const [health, tokens] = await Promise.all([
-      api('/api/health?chatId=' + CHAT_ID),
+      api('/api/health?chatId=' + encodeURIComponent(CHAT_ID)),
       api('/api/agents/' + agentId + '/tokens'),
     ]);
     document.getElementById('sess-ctx').textContent = (health.contextPct || 0) + '%';
@@ -3016,9 +3014,9 @@ function sendQuickAction(cmd) {
 async function loadChatHistory() {
   if (!CHAT_ID) return;
   try {
-    var url = '/api/chat/history?chatId=' + CHAT_ID + '&limit=40';
+    var url = '/api/chat/history?chatId=' + encodeURIComponent(CHAT_ID) + '&limit=40';
     if (activeAgentTab !== 'all') {
-      url = '/api/agents/' + activeAgentTab + '/conversation?chatId=' + CHAT_ID + '&limit=40';
+      url = '/api/agents/' + activeAgentTab + '/conversation?chatId=' + encodeURIComponent(CHAT_ID) + '&limit=40';
     }
     const data = await api(url);
     const container = document.getElementById('chat-messages');

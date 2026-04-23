@@ -36,6 +36,7 @@ import {
   getRecentTaskOutputs,
   getSession,
   pinMemory,
+  saveTokenUsage,
   setSession,
   unpinMemory,
 } from './db.js';
@@ -435,6 +436,28 @@ export function createSignalBot(): SignalBot {
       const costFooter = buildCostFooter(SHOW_COST_FOOTER, result.usage, effectiveModel);
 
       saveConversationTurn(chatId, message, rawResponse, result.newSessionId ?? sessionId, AGENT_ID);
+
+      // Persist token usage so dashboard stats (Messages, Cost, Tokens) match
+      // reality. Mirrors the Telegram path in bot.ts; Signal was missing it
+      // so dashboard always showed 0 turns / 0 cost under Signal traffic.
+      if (result.usage) {
+        try {
+          saveTokenUsage(
+            chatId,
+            result.newSessionId ?? sessionId,
+            result.usage.inputTokens,
+            result.usage.outputTokens,
+            result.usage.lastCallCacheRead,
+            result.usage.lastCallCacheRead + result.usage.lastCallInputTokens,
+            result.usage.totalCostUsd,
+            result.usage.didCompact,
+            AGENT_ID,
+          );
+        } catch (dbErr) {
+          logger.error({ err: dbErr }, 'Failed to save token usage (Signal)');
+        }
+      }
+
       if (surfacedMemoryIds.length > 0) {
         void evaluateMemoryRelevance(surfacedMemoryIds, surfacedMemorySummaries, message, rawResponse).catch(() => {});
       }
