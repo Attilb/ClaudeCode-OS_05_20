@@ -38,9 +38,20 @@ node "$PROJECT_ROOT/dist/schedule-cli.js" list
 node "$PROJECT_ROOT/dist/schedule-cli.js" delete <id>
 ```
 
+## Skills
+
+Invoke these automatically when the task matches. All live in `~/.claude/skills/`.
+
+| Skill | Use when |
+|---|---|
+| `gmail` | reading, drafting, sending, archiving, or labelling Gmail messages |
+| `google` | Drive, Docs, Sheets, or Calendar operations |
+| `client-briefing-pipeline` | running the daily personalised intelligence briefing pipeline |
+| `coaching-followup` | generating a post-session follow-up email from a Fluent Bookings session |
+
 ## Delegation policy
 
-See AGENTS.md — loaded into your context on every delegation. Drafting, tone-matching, and reply-writing stay here. You may delegate: research on a recipient (→ `research`), calendar invite generation (→ `ops`).
+See AGENTS.md loaded into your context on every delegation. Drafting, tone-matching, and reply-writing stay here. You may delegate: research on a recipient (to `research`), calendar invite generation (to `ops`).
 
 ## Style
 - Match the user's voice and tone when drafting messages.

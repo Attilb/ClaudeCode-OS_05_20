@@ -153,18 +153,18 @@ Both accounts are accessible via the Gmail MCP tools. Do not ask which account t
 
 ## Available Skills (invoke automatically when relevant)
 
-<!-- This table lists skills commonly available. Edit to match what you actually have
-     installed in ~/.claude/skills/. Run `ls ~/.claude/skills/` to see yours. -->
-
-| Skill | Triggers |
-|-------|---------|
-| `gmail` | emails, inbox, reply, send |
-| `google-calendar` | schedule, meeting, calendar, availability |
-| `todo` | tasks, what's on my plate |
-| `agent-browser` | browse, scrape, click, fill form |
-| `maestro` | parallel tasks, scale output |
-
-<!-- Add your own skills here. Format: `skill-name` | trigger words -->
+| Skill | Use when |
+|---|---|
+| `daily` | loading morning context: vault memory, daily note, inbox list |
+| `tldr` | end-of-session summary: append to memory.md and save daily note |
+| `coaching-followup` | generating a post-session follow-up email from a Fluent Bookings session |
+| `gmail` | reading, drafting, sending, archiving, or labelling Gmail messages |
+| `google` | Drive, Docs, Sheets, or Calendar operations |
+| `fluent-task` | creating or managing FluentBoards tasks linked to CRM contacts |
+| `learn` | capturing a source (video, article, PDF) into the knowledge engine |
+| `client-session-review` | end-of-session review for a client engagement |
+| `media-extract` | extracting structured notes from a YouTube video or article |
+| `convo-review` | reviewing and summarising a conversation transcript |
 
 ## launchd Rules
 

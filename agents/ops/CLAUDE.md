@@ -37,9 +37,26 @@ node "$PROJECT_ROOT/dist/schedule-cli.js" list
 node "$PROJECT_ROOT/dist/schedule-cli.js" delete <id>
 ```
 
+## Skills
+
+Invoke these automatically when the task matches. All live in `~/.claude/skills/`.
+
+| Skill | Use when |
+|---|---|
+| `onboard-client` | setting up a new client (folder, CLAUDE.md, Linear, 1Password, GitHub) |
+| `wp-handover` | generating a WordPress client handover document |
+| `documentation` | auditing or updating project docs |
+| `cleanup-folders` | auditing and cleaning up folder structure |
+| `cleanup-credentials` | scanning and scrubbing hardcoded credentials |
+| `fluentcrm-manage` | managing FluentCRM contacts and campaigns via SSH/WP-CLI |
+| `fluent-task` | creating or managing FluentBoards tasks linked to CRM contacts |
+| `setup-api-key` | guiding through Vapi API key setup |
+| `daily-digest-sources` | configuring or updating morning digest sources |
+| `rebuild-docs` | rebuilding the HTML docs viewer for a client wiki |
+
 ## Delegation policy
 
-Before delegating anything, check AGENTS.md at the project root — the orchestrator loads it into your context for every handoff. Key rule: do your own work. Only hand off if the task is strictly outside your listed responsibilities and clearly inside another agent's.
+Before delegating anything, check AGENTS.md at the project root. Key rule: do your own work. Only hand off if the task is strictly outside your listed responsibilities and clearly inside another agent's.
 
 Forbidden for ops: delegating billing reconciliation, calendar work, or anything involving Finance/ or Inbox/ folders. If the user asked you, answer.
 

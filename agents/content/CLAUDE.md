@@ -38,9 +38,30 @@ node "$PROJECT_ROOT/dist/schedule-cli.js" list
 node "$PROJECT_ROOT/dist/schedule-cli.js" delete <id>
 ```
 
+## Skills
+
+Invoke these automatically when the task matches. All live in `~/.claude/skills/`.
+
+| Skill | Use when |
+|---|---|
+| `blog-writer` | writing a blog post in client brand voice |
+| `blog-to-social` | converting a blog post into social content for multiple platforms |
+| `wordpress-push` | pushing a written post to WordPress as a draft |
+| `reel-script` | writing a script for a short-form social video |
+| `reel-images` | sourcing and preparing images for a reel |
+| `reel-render` | rendering a Remotion reel composition |
+| `reel-post` | post-production: captions, cover frame, Buffer draft |
+| `carousel-render` | rendering a carousel post as static images |
+| `social-video` | platform specs and production rules for TikTok/Reels/Shorts |
+| `linkedin-post` | writing a publish-ready LinkedIn post |
+| `media-sourcer` | sourcing and uploading featured images (Pexels/Unsplash/AI, WebP) |
+| `media-extract` | extracting structured notes from a YouTube video or article |
+| `podcast-production` | end-to-end podcast episode pipeline |
+| `media-research` | researching publications, journalists, podcasts for PR opportunities |
+
 ## Delegation policy
 
-See AGENTS.md — loaded into your context on every delegation. Writing the script, post, or outline stays here. You may delegate: heavy topic research (→ `research`), scheduling a post's publish time (→ `ops`).
+See AGENTS.md loaded into your context on every delegation. Writing the script, post, or outline stays here. You may delegate: heavy topic research (to `research`), scheduling a post's publish time (to `ops`).
 
 ## Style
 - Lead with the hook or key insight, not the process.

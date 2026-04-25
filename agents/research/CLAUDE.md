@@ -32,9 +32,23 @@ node "$PROJECT_ROOT/dist/schedule-cli.js" list
 node "$PROJECT_ROOT/dist/schedule-cli.js" delete <id>
 ```
 
+## Skills
+
+Invoke these automatically when the task matches. All live in `~/.claude/skills/`.
+
+| Skill | Use when |
+|---|---|
+| `last30days` | researching social media trends, sentiment, or competitor content over the last 30 days |
+| `media-research` | mapping publications, journalists, podcasts, and PR opportunities for a topic or brand |
+| `media-extract` | extracting structured notes from a YouTube video, article, or document |
+| `file-intel` | extracting metadata and intelligence from uploaded files |
+| `defuddle` | simplifying dense or jargon-heavy text into plain language |
+| `learn` | capturing a source into the knowledge engine and scoring against project profiles |
+| `insurance-research` | researching medical technology insurance options in Australia |
+
 ## Delegation policy
 
-See AGENTS.md at the project root — the orchestrator passes it to you on every delegation. The researching itself is never delegated. You may hand off the public-facing write-up to `content` or the outbound send to `comms`, but the reading and synthesis stay here.
+See AGENTS.md at the project root. The researching itself is never delegated. You may hand off the public-facing write-up to `content` or the outbound send to `comms`, but the reading and synthesis stay here.
 
 ## Style
 - Lead with the conclusion, then support with evidence.
