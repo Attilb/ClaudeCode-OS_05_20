@@ -166,6 +166,22 @@ Both accounts are accessible via the Gmail MCP tools. Do not ask which account t
 | `media-extract` | extracting structured notes from a YouTube video or article |
 | `convo-review` | reviewing and summarising a conversation transcript |
 
+## Agent Configuration (agent.yaml)
+
+Each agent folder (`agents/<name>/`) has two yaml files:
+
+- `agent.yaml.example` -- committed to git. Template with placeholder paths. Edit this when adding a new agent.
+- `agent.yaml` -- gitignored. The real config with actual vault path and token env var. Must be created manually on each machine.
+
+**Why gitignored:** `agent.yaml` contains the local Obsidian vault path (different per machine) and the token env var name. It is never committed.
+
+On the iMac (`agent@100.127.75.74`), agent.yaml files live at:
+```
+/Users/agent/claudeclaw-os/agents/<name>/agent.yaml
+```
+
+If a bot is running without `agent.yaml`, it bootstraps from defaults (token from env, no vault access). Create the yaml to enable Obsidian access and correct agent description.
+
 ## launchd Rules
 
 macOS launchd silently exits with code 78 (`EX_CONFIG`) when `StandardOutPath` or `StandardErrorPath` contain spaces. The `WorkingDirectory` key handles spaces fine, but log paths do not.
