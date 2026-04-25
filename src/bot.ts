@@ -886,7 +886,7 @@ export function createBot(): Bot {
     { command: 'lock', description: 'Lock session (requires PIN to unlock)' },
     { command: 'status', description: 'Show security status' },
   ];
-  const skillCommands = AGENT_ID === 'main' ? discoverSkillCommands() : [];
+  const skillCommands = AGENT_ID === 'main' ? discoverSkillCommands(agentSkillsAllowlist) : [];
   const allCommands = [...builtInCommands, ...skillCommands].slice(0, 100); // Telegram limit: 100 commands
   // Cache for deterministic slash-command dispatch in the text handler.
   // Lowercased, no leading slash.
