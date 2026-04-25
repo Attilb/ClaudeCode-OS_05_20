@@ -1,0 +1,14 @@
+name: Claire
+description: Claire's assistant for Tourism Tribe. Writes blog posts, processes coaching follow-ups, and handles client content tasks.
+
+telegram_bot_token_env: CLAIRE_BOT_TOKEN
+
+model: claude-sonnet-4-6
+
+obsidian:
+  vault: /path/to/vault
+  folders:
+    - Clients/
+  read_only:
+    - Daily/
+    - knowledge/
