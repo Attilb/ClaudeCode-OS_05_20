@@ -1193,9 +1193,25 @@ export function createBot(): Bot {
     const base = DASHBOARD_URL || `http://localhost:${DASHBOARD_PORT}`;
     const url = `${base}/?token=${DASHBOARD_TOKEN}&chatId=${chatIdStr}`;
 
-    const { InlineKeyboard } = await import('grammy');
-    const keyboard = new InlineKeyboard().url('Open Dashboard', url);
-    await ctx.reply('Dashboard', { reply_markup: keyboard });
+    // Telegram rejects inline keyboard URL buttons whose host is loopback or
+    // an RFC1918 private range. Fall back to plain text in that case.
+    const host = (() => { try { return new URL(base).hostname; } catch { return ''; } })();
+    const isUnreachable =
+      host === '' ||
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host);
+
+    if (isUnreachable) {
+      await ctx.reply(`Dashboard:\n${url}`, { link_preview_options: { is_disabled: true } });
+    } else {
+      const { InlineKeyboard } = await import('grammy');
+      const keyboard = new InlineKeyboard().url('Open Dashboard', url);
+      await ctx.reply('Dashboard', { reply_markup: keyboard });
+    }
   });
 
   // /stop — interrupt the current agent query
