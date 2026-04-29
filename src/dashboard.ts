@@ -55,11 +55,18 @@ import { getSecurityStatus } from './security.js';
 import {
   listAgentIds,
   loadAgentConfig,
-  setAgentModel,
+  setAgentProvider,
   setAgentDescription,
   getMainDescription,
   setMainDescription,
 } from './agent-config.js';
+import {
+  DEFAULT_CLAUDE_MODEL,
+  ProviderConfig,
+  getMainProviderConfig,
+  normalizeProviderConfig,
+  setMainProviderConfig,
+} from './provider.js';
 import {
   listTemplates,
   validateAgentId,
@@ -78,6 +85,22 @@ import { getWarRoomHtml } from './warroom-html.js';
 import { WARROOM_ENABLED, WARROOM_PORT } from './config.js';
 import { logger } from './logger.js';
 import { getTelegramConnected, getBotInfo, chatEvents, getIsProcessing, abortActiveQuery, ChatEvent } from './state.js';
+
+const DASHBOARD_SESSION_COOKIE = 'claudeclaw_dashboard_token';
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (!header) return cookies;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const value = part.slice(idx + 1).trim();
+    if (!key) continue;
+    cookies[key] = decodeURIComponent(value);
+  }
+  return cookies;
+}
 
 async function classifyTaskAgent(prompt: string): Promise<string | null> {
   try {
@@ -123,7 +146,7 @@ export function startDashboard(botApi?: Api<RawApi>): void {
   app.use('*', async (c, next) => {
     c.header('Access-Control-Allow-Origin', '*');
     c.header('Access-Control-Allow-Methods', 'GET, POST, DELETE, PATCH, OPTIONS');
-    c.header('Access-Control-Allow-Headers', 'Content-Type');
+    c.header('Access-Control-Allow-Headers', 'Content-Type, X-Dashboard-Token');
     if (c.req.method === 'OPTIONS') return c.body(null, 204);
     await next();
   });
@@ -137,10 +160,22 @@ export function startDashboard(botApi?: Api<RawApi>): void {
   // Token auth middleware
   app.use('*', async (c, next) => {
     const token = c.req.query('token');
-    if (!DASHBOARD_TOKEN || !token || token !== DASHBOARD_TOKEN) {
+    const headerToken = c.req.header('X-Dashboard-Token');
+    const cookieToken = parseCookies(c.req.header('Cookie'))[DASHBOARD_SESSION_COOKIE];
+    const isQueryTokenValid = !!token && token === DASHBOARD_TOKEN;
+    const isHeaderTokenValid = !!headerToken && headerToken === DASHBOARD_TOKEN;
+    const isCookieTokenValid = !!cookieToken && cookieToken === DASHBOARD_TOKEN;
+    if (!DASHBOARD_TOKEN || (!isQueryTokenValid && !isHeaderTokenValid && !isCookieTokenValid)) {
       return c.json({ error: 'Unauthorized' }, 401);
     }
     await next();
+    if (isQueryTokenValid) {
+      c.header(
+        'Set-Cookie',
+        `${DASHBOARD_SESSION_COOKIE}=${encodeURIComponent(DASHBOARD_TOKEN)}; Path=/; Max-Age=2592000; SameSite=Lax`,
+        { append: true },
+      );
+    }
   });
 
   // Serve dashboard HTML
@@ -1057,14 +1092,15 @@ export function startDashboard(botApi?: Api<RawApi>): void {
           id,
           name: config.name,
           description: config.description,
-          model: config.model ?? 'claude-opus-4-6',
+          model: config.provider.type === 'claude' ? (config.provider.model ?? config.model ?? DEFAULT_CLAUDE_MODEL) : undefined,
+          provider: config.provider,
           running,
           todayTurns: stats.todayTurns,
           todayCost: stats.todayCost,
         };
       } catch {
         const fallbackName = id.charAt(0).toUpperCase() + id.slice(1);
-        return { id, name: fallbackName, description: '', model: 'unknown', running: false, todayTurns: 0, todayCost: 0 };
+        return { id, name: fallbackName, description: '', model: 'unknown', provider: { type: 'opencode' }, running: false, todayTurns: 0, todayCost: 0 };
       }
     });
 
@@ -1085,7 +1121,7 @@ export function startDashboard(botApi?: Api<RawApi>): void {
       }
       const mainStats = getAgentTokenStats('main');
       allAgents = [
-        { id: 'main', name: 'Main', description: getMainDescription(), model: 'claude-opus-4-6', running: mainRunning, todayTurns: mainStats.todayTurns, todayCost: mainStats.todayCost },
+        { id: 'main', name: 'Main', description: getMainDescription(), model: getMainProviderConfig().type === 'claude' ? (getMainProviderConfig().model ?? DEFAULT_CLAUDE_MODEL) : undefined, provider: getMainProviderConfig(), running: mainRunning, todayTurns: mainStats.todayTurns, todayCost: mainStats.todayCost },
         ...agents,
       ];
     } else {
@@ -1157,8 +1193,10 @@ export function startDashboard(botApi?: Api<RawApi>): void {
     const agentIds = listAgentIds();
     const updated: string[] = [];
     for (const id of agentIds) {
-      try { setAgentModel(id, model); updated.push(id); } catch {}
+      try { setAgentProvider(id, { type: 'claude', model }); updated.push(id); } catch {}
     }
+    setMainProviderConfig({ type: 'claude', model });
+    updated.unshift('main');
     return c.json({ ok: true, model, updated });
   });
 
@@ -1174,15 +1212,34 @@ export function startDashboard(botApi?: Api<RawApi>): void {
 
     try {
       if (agentId === 'main') {
-        // Main agent uses in-memory override (same as /model command)
-        const { setMainModelOverride } = await import('./bot.js');
-        setMainModelOverride(model);
+        setMainProviderConfig({ type: 'claude', model });
       } else {
-        setAgentModel(agentId, model);
+        setAgentProvider(agentId, { type: 'claude', model });
       }
       return c.json({ ok: true, agent: agentId, model });
     } catch (err) {
       return c.json({ error: 'Failed to update model' }, 500);
+    }
+  });
+
+  app.patch('/api/agents/:id/provider', async (c) => {
+    const agentId = c.req.param('id');
+    const body = await c.req.json<{ provider?: ProviderConfig; type?: string; model?: string }>();
+    const candidate = body.provider ?? { type: body.type, model: body.model };
+    const provider = normalizeProviderConfig(candidate);
+    if (!['claude', 'opencode', 'acp'].includes(provider.type)) {
+      return c.json({ error: 'Invalid provider' }, 400);
+    }
+
+    try {
+      if (agentId === 'main') {
+        setMainProviderConfig(provider);
+      } else {
+        setAgentProvider(agentId, provider);
+      }
+      return c.json({ ok: true, agent: agentId, provider });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Failed to update provider' }, 500);
     }
   });
 

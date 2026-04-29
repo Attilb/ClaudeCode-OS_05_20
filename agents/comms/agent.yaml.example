@@ -3,7 +3,8 @@ description: All human communication -- email, Slack, WhatsApp, YouTube comments
 
 telegram_bot_token_env: COMMS_BOT_TOKEN
 
-model: claude-sonnet-4-6
+provider:
+  type: opencode
 
 obsidian:
   vault: /path/to/your/obsidian/vault

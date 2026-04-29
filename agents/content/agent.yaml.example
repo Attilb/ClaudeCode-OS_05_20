@@ -3,7 +3,8 @@ description: YouTube scripts, LinkedIn posts, carousels, trend research, content
 
 telegram_bot_token_env: CONTENT_BOT_TOKEN
 
-model: claude-sonnet-4-6
+provider:
+  type: opencode
 
 obsidian:
   vault: /path/to/your/obsidian/vault

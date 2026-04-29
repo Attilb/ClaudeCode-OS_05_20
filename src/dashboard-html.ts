@@ -210,42 +210,128 @@ const WARROOM_ENABLED = warroomEnabled;
   <div id="agents-container" class="flex flex-wrap gap-3"></div>
 </div>
 
-<!-- War Room Quick Access (only shown when WARROOM_ENABLED) -->
-${WARROOM_ENABLED ? `<div class="card" style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;border:1px solid #1e3a5f;background:linear-gradient(135deg,#0f172a 0%,#1a1a1a 100%)" onclick="window.location.href='/warroom?token=${token}&chatId=${chatId}'">
+<!-- Tasks Inbox -->
+<div id="tasks-inbox-section" class="mb-5" style="display:none">
+  <div class="flex items-center justify-between mb-2">
+    <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider">Tasks</h2>
+    <div class="flex gap-2">
+      <button onclick="autoAssignAll()" id="auto-assign-all-btn" style="background:#1a1a1a;color:#a78bfa;border:1px solid #2a2a2a;border-radius:8px;padding:4px 12px;font-size:12px;font-weight:600;cursor:pointer;display:none">Auto-assign All</button>
+      <button onclick="openMissionModal()" style="background:#4f46e5;color:#fff;border:none;border-radius:8px;padding:4px 12px;font-size:12px;font-weight:600;cursor:pointer">+ New</button>
+    </div>
+  </div>
+  <div id="tasks-inbox" class="flex flex-wrap gap-3"></div>
+</div>
+
+
+<!-- Mission Control -->
+<div id="mission-section" class="mb-5" style="display:none">
+  <div class="flex items-center justify-between mb-2">
+    <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider">Mission Control</h2>
+    <button onclick="openTaskHistory()" style="background:none;border:none;color:#6b7280;font-size:12px;cursor:pointer">History &rarr;</button>
+  </div>
+  <div id="mission-board" class="flex gap-3 overflow-x-auto pb-2" style="scroll-snap-type: x mandatory;">
+  </div>
+</div>
+
+
+
+<div class="lg:grid lg:grid-cols-2 lg:gap-6 mb-5">
   <div>
-    <div style="font-size:14px;font-weight:600;color:#60a5fa">War Room</div>
-    <div style="font-size:12px;color:#6b7280;margin-top:2px">Voice standup with your agent team</div>
-  </div>
-  <div style="font-size:20px;color:#3b82f6">&#127908;</div>
-</div>` : ''}
+    <!-- Scheduled Tasks -->
+<div id="tasks-section">
+  <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-2">Scheduled Tasks<span class="info-tip"><span class="info-icon">\u24D8</span><span class="info-tooltip">Automated tasks scheduled by the bot (e.g. reminders, checks). Shows the schedule, status, and time until next run.</span></span><button class="privacy-toggle" onclick="toggleSectionBlur('tasks')" title="Toggle blur">&#128065;</button></h2>
+  <div id="tasks-container"><div class="card text-gray-500 text-sm">Loading...</div></div>
+</div>
 
-<!-- War Room Voice Settings (only shown when WARROOM_ENABLED) -->
-${WARROOM_ENABLED ? `<div class="card" style="border:1px solid #1e3a5f">
-  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
-    <div>
-      <div style="font-size:14px;font-weight:600;color:#a5b4fc">War Room Voices</div>
-      <div style="font-size:11px;color:#6b7280;margin-top:2px">Per-agent Gemini Live voice config. Main keeps Charon unless you change it.</div>
-    </div>
-    <div style="display:flex;gap:8px">
-      <button id="voicesSaveBtn" onclick="saveVoices()" disabled style="background:#374151;color:#9ca3af;border:none;border-radius:6px;padding:5px 12px;font-size:12px;font-weight:600;cursor:not-allowed">Save</button>
-      <button id="voicesApplyBtn" onclick="applyVoices()" style="background:#4f46e5;color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer">Save &amp; Apply</button>
-    </div>
-  </div>
-  <div id="voicesRows" style="display:flex;flex-direction:column;gap:6px">
-    <div style="font-size:11px;color:#6b7280;padding:8px 0">Loading voices...</div>
-  </div>
-  <div id="voicesStatus" style="font-size:11px;color:#6b7280;margin-top:8px;min-height:14px"></div>
-</div>` : ''}
 
-<!-- Live Meetings: two modes sharing one card and one sessions list -->
-<div class="card" id="meet-card" style="border:1px solid #1e3a5f">
-  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
-    <div>
-      <div style="font-size:14px;font-weight:600;color:#a5b4fc">Live Meetings</div>
-      <div style="font-size:11px;color:#6b7280;margin-top:2px">Send an agent into a Google Meet. Pick avatar or voice-only below.</div>
-    </div>
-    <button onclick="openNewMeet()" style="background:#1a1a1a;color:#60a5fa;border:1px solid #1e3a5f;border-radius:6px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer">New Meet &#8599;</button>
   </div>
+  <div>
+    <!-- System Health -->
+<div id="health-section" class="mt-5 lg:mt-0">
+  <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-2">System Health</h2>
+  <div class="card flex items-center gap-4">
+    <div class="relative">
+      <svg id="context-gauge" width="90" height="90" viewBox="0 0 90 90"></svg>
+      <span class="info-tip" style="position:absolute;top:0;right:-4px;"><span class="info-icon">\u24D8</span><span class="info-tooltip">Percentage of the context window in use. The higher it is, the closer the bot is to its working memory limit.</span></span>
+    </div>
+    <div class="flex-1">
+      <div class="grid grid-cols-3 gap-2 text-center">
+        <div>
+          <div class="stat-val text-base" id="health-turns">-</div>
+          <div class="stat-label">Turns</div>
+        </div>
+        <div>
+          <div class="stat-val text-base" id="health-age">-</div>
+          <div class="stat-label">Age</div>
+        </div>
+        <div>
+          <div class="stat-val text-base" id="health-compactions">-</div>
+          <div class="stat-label">Compactions</div>
+        </div>
+      </div>
+      <div class="text-center mt-1"><span class="info-tip"><span class="info-icon">\u24D8</span><span class="info-tooltip">Turns = number of exchanges in the session. Age = session duration. Compactions = how many times context was compressed to free up space.</span></span></div>
+    </div>
+  </div>
+  <div class="flex gap-3 mt-1">
+    <span class="pill" id="tg-pill">Telegram</span>
+    <span class="pill" id="wa-pill">WhatsApp</span>
+    <span class="pill" id="slack-pill">Slack</span>
+    <span class="info-tip"><span class="info-icon">\u24D8</span><span class="info-tooltip">Connection status for messaging platforms (Telegram, WhatsApp, Slack). Green = connected, Red = disconnected.</span></span>
+  </div>
+</div>
+
+
+  </div>
+</div>
+
+<!-- War Room & Live Meetings -->
+<div id="war-room-meetings-section" class="mb-5">
+  <div class="flex items-center justify-between mb-2">
+    <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider">War Room & Meetings</h2>
+  </div>
+
+  ${WARROOM_ENABLED ? `<div class="card mb-3" style="border:1px solid #1e3a5f;background:linear-gradient(135deg,#0f172a 0%,#1a1a1a 100%)">
+    <div style="display:flex;align-items:center;justify-content:space-between;">
+      <div onclick="window.location.href='/warroom?token=${token}&chatId=${chatId}'" style="flex:1;cursor:pointer;">
+        <div style="font-size:14px;font-weight:600;color:#60a5fa">War Room</div>
+        <div style="font-size:12px;color:#6b7280;margin-top:2px">Voice standup with your agent team</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:12px;">
+        <div style="font-size:20px;color:#3b82f6;cursor:pointer;" onclick="window.location.href='/warroom?token=${token}&chatId=${chatId}'">&#127908;</div>
+        <button onclick="document.getElementById('war-room-voices-panel').style.display = document.getElementById('war-room-voices-panel').style.display === 'none' ? 'block' : 'none'" style="background:none;border:none;color:#6b7280;font-size:18px;cursor:pointer;padding:0 4px;line-height:1;" title="Voice Settings">&vellip;</button>
+      </div>
+    </div>
+    
+    <div id="war-room-voices-panel" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid #1e3a5f;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+        <div>
+          <div style="font-size:14px;font-weight:600;color:#a5b4fc">War Room Voices</div>
+          <div style="font-size:11px;color:#6b7280;margin-top:2px">Per-agent Gemini Live voice config. Main keeps Charon unless you change it.</div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button id="voicesSaveBtn" onclick="saveVoices()" disabled style="background:#374151;color:#9ca3af;border:none;border-radius:6px;padding:5px 12px;font-size:12px;font-weight:600;cursor:not-allowed">Save</button>
+          <button id="voicesApplyBtn" onclick="applyVoices()" style="background:#4f46e5;color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer">Save &amp; Apply</button>
+        </div>
+      </div>
+      <div id="voicesRows" style="display:flex;flex-direction:column;gap:6px">
+        <div style="font-size:11px;color:#6b7280;padding:8px 0">Loading voices...</div>
+      </div>
+      <div id="voicesStatus" style="font-size:11px;color:#6b7280;margin-top:8px;min-height:14px"></div>
+    </div>
+  </div>` : ''}
+
+  <div class="card" id="meet-card" style="border:1px solid #1e3a5f">
+    <div style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;" onclick="const p = document.getElementById('live-meetings-panel'); const a = document.getElementById('live-meetings-arrow'); if (p.style.display === 'none') { p.style.display = 'block'; a.style.transform = 'rotate(180deg)'; } else { p.style.display = 'none'; a.style.transform = 'rotate(0deg)'; }">
+      <div>
+        <div style="font-size:14px;font-weight:600;color:#a5b4fc">Live Meetings</div>
+        <div style="font-size:11px;color:#6b7280;margin-top:2px">Send an agent into a Google Meet.</div>
+      </div>
+      <div id="live-meetings-arrow" style="color:#6b7280;font-size:12px;transition:transform 0.2s;">&#9660;</div>
+    </div>
+  <div id="live-meetings-panel" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid #1e3a5f;">
+    <div style="margin-bottom:14px;text-align:right;">
+      <button onclick="openNewMeet()" style="background:#1a1a1a;color:#60a5fa;border:1px solid #1e3a5f;border-radius:6px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer">New Meet &#8599;</button>
+    </div>
 
   <!-- Mode 1: Pika avatar (existing, preserved) -->
   <div style="padding:10px 12px;background:#0b0f1a;border:1px solid #1e293b;border-radius:8px;margin-bottom:10px">
@@ -320,7 +406,10 @@ ${WARROOM_ENABLED ? `<div class="card" style="border:1px solid #1e3a5f">
   <div id="meet-sessions" style="display:flex;flex-direction:column;gap:6px">
     <div style="font-size:11px;color:#6b7280;padding:4px 0">No active sessions.</div>
   </div>
+  </div>
 </div>
+</div>
+
 
 <!-- Hive Mind Feed -->
 <div id="hive-section" class="mb-5" style="display:none">
@@ -330,27 +419,8 @@ ${WARROOM_ENABLED ? `<div class="card" style="border:1px solid #1e3a5f">
   </div>
 </div>
 
-<!-- Tasks Inbox -->
-<div id="tasks-inbox-section" class="mb-5" style="display:none">
-  <div class="flex items-center justify-between mb-2">
-    <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider">Tasks</h2>
-    <div class="flex gap-2">
-      <button onclick="autoAssignAll()" id="auto-assign-all-btn" style="background:#1a1a1a;color:#a78bfa;border:1px solid #2a2a2a;border-radius:8px;padding:4px 12px;font-size:12px;font-weight:600;cursor:pointer;display:none">Auto-assign All</button>
-      <button onclick="openMissionModal()" style="background:#4f46e5;color:#fff;border:none;border-radius:8px;padding:4px 12px;font-size:12px;font-weight:600;cursor:pointer">+ New</button>
-    </div>
-  </div>
-  <div id="tasks-inbox" class="flex flex-wrap gap-3"></div>
-</div>
 
-<!-- Mission Control -->
-<div id="mission-section" class="mb-5" style="display:none">
-  <div class="flex items-center justify-between mb-2">
-    <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider">Mission Control</h2>
-    <button onclick="openTaskHistory()" style="background:none;border:none;color:#6b7280;font-size:12px;cursor:pointer">History &rarr;</button>
-  </div>
-  <div id="mission-board" class="flex gap-3 overflow-x-auto pb-2" style="scroll-snap-type: x mandatory;">
-  </div>
-</div>
+
 
 <!-- Mission Task Creation Modal -->
 <div id="mission-overlay" style="position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:40;opacity:0;pointer-events:none;transition:opacity 0.2s"></div>
@@ -487,12 +557,6 @@ ${WARROOM_ENABLED ? `<div class="card" style="border:1px solid #1e3a5f">
 <!-- LEFT COLUMN -->
 <div>
 
-<!-- Scheduled Tasks -->
-<div id="tasks-section">
-  <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-2">Scheduled Tasks<span class="info-tip"><span class="info-icon">\u24D8</span><span class="info-tooltip">Automated tasks scheduled by the bot (e.g. reminders, checks). Shows the schedule, status, and time until next run.</span></span><button class="privacy-toggle" onclick="toggleSectionBlur('tasks')" title="Toggle blur">&#128065;</button></h2>
-  <div id="tasks-container"><div class="card text-gray-500 text-sm">Loading...</div></div>
-</div>
-
 <!-- Memory Landscape -->
 <div id="memory-section" class="mt-5">
   <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-2">Memory Landscape</h2>
@@ -547,40 +611,6 @@ ${WARROOM_ENABLED ? `<div class="card" style="border:1px solid #1e3a5f">
 
 <!-- RIGHT COLUMN -->
 <div>
-
-<!-- System Health -->
-<div id="health-section" class="mt-5 lg:mt-0">
-  <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-2">System Health</h2>
-  <div class="card flex items-center gap-4">
-    <div class="relative">
-      <svg id="context-gauge" width="90" height="90" viewBox="0 0 90 90"></svg>
-      <span class="info-tip" style="position:absolute;top:0;right:-4px;"><span class="info-icon">\u24D8</span><span class="info-tooltip">Percentage of the context window in use. The higher it is, the closer the bot is to its working memory limit.</span></span>
-    </div>
-    <div class="flex-1">
-      <div class="grid grid-cols-3 gap-2 text-center">
-        <div>
-          <div class="stat-val text-base" id="health-turns">-</div>
-          <div class="stat-label">Turns</div>
-        </div>
-        <div>
-          <div class="stat-val text-base" id="health-age">-</div>
-          <div class="stat-label">Age</div>
-        </div>
-        <div>
-          <div class="stat-val text-base" id="health-compactions">-</div>
-          <div class="stat-label">Compactions</div>
-        </div>
-      </div>
-      <div class="text-center mt-1"><span class="info-tip"><span class="info-icon">\u24D8</span><span class="info-tooltip">Turns = number of exchanges in the session. Age = session duration. Compactions = how many times context was compressed to free up space.</span></span></div>
-    </div>
-  </div>
-  <div class="flex gap-3 mt-1">
-    <span class="pill" id="tg-pill">Telegram</span>
-    <span class="pill" id="wa-pill">WhatsApp</span>
-    <span class="pill" id="slack-pill">Slack</span>
-    <span class="info-tip"><span class="info-icon">\u24D8</span><span class="info-tooltip">Connection status for messaging platforms (Telegram, WhatsApp, Slack). Green = connected, Red = disconnected.</span></span>
-  </div>
-</div>
 
 <!-- Token / Cost -->
 <div id="token-section" class="mt-5 mb-8">
@@ -645,9 +675,26 @@ ${WARROOM_ENABLED ? `<div class="card" style="border:1px solid #1e3a5f">
 </div>
 
 <script>
-const TOKEN = ${JSON.stringify(token)};
+const TOKEN_FROM_SERVER = ${JSON.stringify(token)};
 const CHAT_ID = ${JSON.stringify(chatId)};
 const BASE = location.origin;
+const DASHBOARD_TOKEN_KEY = 'claudeclaw.dashboardToken';
+
+function resolveDashboardToken() {
+  const params = new URLSearchParams(window.location.search);
+  const urlToken = params.get('token');
+  if (urlToken) {
+    localStorage.setItem(DASHBOARD_TOKEN_KEY, urlToken);
+    return urlToken;
+  }
+  if (TOKEN_FROM_SERVER) {
+    localStorage.setItem(DASHBOARD_TOKEN_KEY, TOKEN_FROM_SERVER);
+    return TOKEN_FROM_SERVER;
+  }
+  return localStorage.getItem(DASHBOARD_TOKEN_KEY) || '';
+}
+
+const TOKEN = resolveDashboardToken();
 
 // Device detection
 function detectDevice() {
@@ -802,7 +849,13 @@ function closeDrawer() {
 
 function api(path) {
   const sep = path.includes('?') ? '&' : '?';
-  return fetch(BASE + path + sep + 'token=' + TOKEN).then(r => r.json());
+  return fetch(BASE + path + sep + 'token=' + encodeURIComponent(TOKEN)).then(r => {
+    if (r.status === 401) {
+      localStorage.removeItem(DASHBOARD_TOKEN_KEY);
+      throw new Error('Unauthorized');
+    }
+    return r.json();
+  });
 }
 
 let salienceChart, memTimelineChart, costChart;
@@ -1603,9 +1656,13 @@ async function loadAgents() {
       const modelShort = function(m) { return {'claude-opus-4-6':'Opus','claude-sonnet-4-6':'Sonnet','claude-sonnet-4-5':'Sonnet 4.5','claude-haiku-4-5':'Haiku'}[m] || m; };
       const currentModel = a.model || (a.id === 'main' ? 'claude-opus-4-6' : 'claude-sonnet-4-6');
       const modelLabel = modelShort(currentModel);
+      const providerType = (a.provider && a.provider.type) || 'opencode';
+      const providerLabel = providerType === 'claude' ? 'Claude' : providerType === 'opencode' ? 'OpenCode' : 'ACP';
       const modelSelect = '<div class="model-picker" data-agent="' + a.id + '" onclick="event.stopPropagation();toggleModelPicker(this)">' +
-        '<span class="model-current">' + modelLabel + ' <span style="font-size:8px;opacity:0.5">&#9662;</span></span>' +
+        '<span class="model-current">' + providerLabel + (providerType === 'claude' ? ': ' + modelLabel : '') + ' <span style="font-size:8px;opacity:0.5">&#9662;</span></span>' +
         '<div class="model-menu" style="display:none">' +
+          '<div class="model-opt' + (providerType === 'opencode' ? ' model-active' : '') + '" data-provider="opencode" onclick="pickProvider(this)">OpenCode default</div>' +
+          '<div class="model-opt' + (providerType === 'claude' ? ' model-active' : '') + '" data-provider="claude" data-model="' + currentModel + '" onclick="pickProvider(this)">Claude</div>' +
           modelOpts.map(m => '<div class="model-opt' + (currentModel === m ? ' model-active' : '') + '" data-model="' + m + '" onclick="pickModel(this)">' + modelShort(m) + '</div>').join('') +
         '</div>' +
       '</div>';
@@ -1660,6 +1717,24 @@ async function pickModel(optEl) {
     });
     await loadAgents();
   } catch(e) { console.error('Model update failed:', e); }
+}
+
+async function pickProvider(optEl) {
+  var provider = optEl.dataset.provider;
+  var picker = optEl.closest('.model-picker');
+  var agentId = picker.dataset.agent;
+  picker.querySelector('.model-menu').style.display = 'none';
+  var body = provider === 'claude'
+    ? { provider: { type: 'claude', model: optEl.dataset.model || 'claude-opus-4-6' } }
+    : { provider: { type: provider } };
+  try {
+    await fetch(BASE + '/api/agents/' + agentId + '/provider?token=' + TOKEN, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    await loadAgents();
+  } catch(e) { console.error('Provider update failed:', e); }
 }
 
 async function pickGlobalModel(optEl) {
@@ -2405,12 +2480,26 @@ function renderMissionCard(t) {
   let durationStr = '';
   if (t.completed_at && t.started_at) {
     const dur = t.completed_at - t.started_at;
-    durationStr = dur < 60 ? ' in ' + dur + 's' : ' in ' + Math.floor(dur/60) + 'm ' + (dur%60) + 's';
+    durationStr = dur < 60 ? '(' + dur + 's)' : '(' + Math.floor(dur/60) + 'm ' + (dur%60) + 's)';
   }
 
   let resultHtml = '';
   if (t.status === 'completed' && t.result) {
-    resultHtml = '<details class="mt-2"><summary class="text-xs text-gray-500 cursor-pointer">View result' + durationStr + '</summary><pre class="text-xs text-gray-400 mt-1 whitespace-pre-wrap break-words" style="max-height:200px;overflow-y:auto">' + escapeHtml(t.result.slice(0, 2000)) + (t.result.length > 2000 ? '...' : '') + '</pre></details>';
+    const plainText = t.result.split('\\n').join(' ');
+    const snippet = plainText.length > 60 ? escapeHtml(plainText.slice(0, 60)) + '...' : escapeHtml(plainText);
+    
+    resultHtml = '<details class="mt-2">' +
+      '<summary class="text-xs text-gray-400 cursor-pointer" style="outline:none;list-style:none;display:flex;align-items:flex-start;gap:4px">' +
+      '<span style="color:#6b7280;font-size:10px;margin-top:2px">&#9656;</span>' +
+      '<span style="flex:1">' + snippet + ' <span class="text-gray-600">' + durationStr + '</span></span>' +
+      '</summary>' +
+      '<pre class="text-xs text-gray-400 mt-2 p-2 bg-[#141414] border border-[#2a2a2a] rounded whitespace-pre-wrap break-words" style="max-height:200px;overflow-y:auto">' + escapeHtml(t.result.slice(0, 2000)) + (t.result.length > 2000 ? '\\n\\n...[truncated]' : '') + '</pre>' +
+      '</details>';
+  } else if (t.status === 'running') {
+    resultHtml = '<div class="mt-2 flex items-center gap-2">' +
+      '<div class="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent text-blue-500 rounded-full" role="status" aria-label="loading"></div>' +
+      '<div class="text-xs text-blue-400">Agent is working...</div>' +
+      '</div>';
   } else if (t.status === 'failed' && t.error) {
     resultHtml = '<div class="text-xs text-red-400 mt-1">' + escapeHtml(t.error.slice(0, 200)) + '</div>';
   }
@@ -2936,8 +3025,10 @@ function renderMarkdown(text) {
 
   var s = text;
 
-  // Code blocks: ` + '```' + `...` + '```' + `
-  s = s.replace(/` + '`' + '`' + '`' + `(?:\\w*\\n)?([\\s\\S]*?)` + '`' + '`' + '`' + `/g, function(_, code) {
+  // Code blocks
+  var tick = String.fromCharCode(96);
+  var fence = tick + tick + tick;
+  s = s.replace(new RegExp(fence + '(?:\\\\w*\\\\n)?([\\\\s\\\\S]*?)' + fence, 'g'), function(_, code) {
     return preserve('<pre><code>' + escapeHtml(code.trim()) + '<\\/code><\\/pre>');
   });
 
@@ -2985,7 +3076,7 @@ function renderMarkdown(text) {
 
   // Inline code (preserve before escaping)
   var codeBlocks = [];
-  s = s.replace(/` + '`' + `([^` + '`' + `]+?)` + '`' + `/g, function(_, code) {
+  s = s.replace(new RegExp(tick + '([^' + tick + ']+?)' + tick, 'g'), function(_, code) {
     codeBlocks.push('<code>' + escapeHtml(code) + '<\\/code>');
     return '%%CODE' + (codeBlocks.length - 1) + '%%';
   });

@@ -140,3 +140,63 @@ describe('main description', () => {
     expect(raw.other).toBe('value');
   });
 });
+
+describe('provider config', () => {
+  it('maps legacy Claude model to Claude provider', async () => {
+    writeAgentYaml('legacy', {
+      name: 'Legacy',
+      description: 'old',
+      telegram_bot_token_env: 'TEST_BOT_TOKEN',
+      model: 'claude-sonnet-4-6',
+    });
+
+    const { loadAgentConfig } = await import('./agent-config.js');
+    const config = loadAgentConfig('legacy');
+    expect(config.provider).toEqual({ type: 'claude', model: 'claude-sonnet-4-6' });
+  });
+
+  it('loads explicit OpenCode provider without a model override', async () => {
+    writeAgentYaml('open', {
+      name: 'Open',
+      description: 'new',
+      telegram_bot_token_env: 'TEST_BOT_TOKEN',
+      provider: { type: 'opencode' },
+    });
+
+    const { loadAgentConfig } = await import('./agent-config.js');
+    const config = loadAgentConfig('open');
+    expect(config.provider).toEqual({ type: 'opencode' });
+    expect(config.model).toBeUndefined();
+  });
+
+  it('persists provider and removes legacy model', async () => {
+    const yamlPath = writeAgentYaml('switcher', {
+      name: 'Switcher',
+      description: 'switch',
+      telegram_bot_token_env: 'TEST_BOT_TOKEN',
+      model: 'claude-haiku-4-5',
+    });
+
+    const { setAgentProvider, loadAgentConfig } = await import('./agent-config.js');
+    setAgentProvider('switcher', { type: 'opencode' });
+
+    const raw = yaml.load(fs.readFileSync(yamlPath, 'utf-8')) as Record<string, unknown>;
+    expect(raw.model).toBeUndefined();
+    expect(raw.provider).toEqual({ type: 'opencode' });
+    expect(loadAgentConfig('switcher').provider).toEqual({ type: 'opencode' });
+  });
+
+  it('namespaces sessions by provider so switched providers start fresh', async () => {
+    const {
+      encodeProviderSession,
+      decodeProviderSession,
+      sessionBelongsToProvider,
+    } = await import('./provider.js');
+
+    const claudeSession = encodeProviderSession({ type: 'claude' }, 'abc');
+    expect(claudeSession).toBe('claude:abc');
+    expect(sessionBelongsToProvider(claudeSession, { type: 'opencode' })).toBe(false);
+    expect(decodeProviderSession({ type: 'opencode' }, claudeSession)).toBeUndefined();
+    expect(decodeProviderSession({ type: 'claude' }, claudeSession)).toBe('abc');
+  });
+});

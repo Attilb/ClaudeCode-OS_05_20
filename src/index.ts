@@ -15,6 +15,7 @@ import { runDecaySweep } from './memory.js';
 import { initOAuthHealthCheck } from './oauth-health.js';
 import { initOrchestrator } from './orchestrator.js';
 import { initScheduler } from './scheduler.js';
+import { getMainProviderConfig } from './provider.js';
 import { setTelegramConnected, setBotInfo } from './state.js';
 
 // Parse --agent flag
@@ -39,12 +40,20 @@ if (AGENT_ID !== 'main') {
     botToken: agentConfig.botToken,
     cwd: agentDir,
     model: agentConfig.model,
+    provider: agentConfig.provider,
     obsidian: agentConfig.obsidian,
     systemPrompt,
     mcpServers: agentConfig.mcpServers,
   });
   logger.info({ agentId: AGENT_ID, name: agentConfig.name }, 'Running as agent');
 } else {
+  setAgentOverrides({
+    agentId: 'main',
+    botToken: activeBotToken,
+    cwd: PROJECT_ROOT,
+    provider: getMainProviderConfig(),
+  });
+
   // For main bot: load CLAUDE.md from CLAUDECLAW_CONFIG/agents/main/ (same
   // pattern as sub-agents). Falls back to CLAUDECLAW_CONFIG/CLAUDE.md for
   // backward compatibility with setups that only have a root-level file.
@@ -62,6 +71,7 @@ if (AGENT_ID !== 'main') {
         agentId: 'main',
         botToken: activeBotToken,
         cwd: PROJECT_ROOT,
+        provider: getMainProviderConfig(),
         systemPrompt,
       });
       logger.info({ source: claudeMdSource }, 'Loaded CLAUDE.md from CLAUDECLAW_CONFIG');
