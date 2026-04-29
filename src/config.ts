@@ -8,6 +8,11 @@ import type { ProviderConfig } from './provider.js';
 const envConfig = readEnvFile([
   'TELEGRAM_BOT_TOKEN',
   'ALLOWED_CHAT_ID',
+  'MESSENGER_TYPE',
+  'SIGNAL_PHONE_NUMBER',
+  'SIGNAL_RPC_HOST',
+  'SIGNAL_RPC_PORT',
+  'SIGNAL_AUTHORIZED_RECIPIENTS',
   'GROQ_API_KEY',
   'ELEVENLABS_API_KEY',
   'ELEVENLABS_VOICE_ID',
@@ -21,6 +26,7 @@ const envConfig = readEnvFile([
   'DB_ENCRYPTION_KEY',
   'GOOGLE_API_KEY',
   'AGENT_TIMEOUT_MS',
+  'MISSION_TIMEOUT_MS',
   'AGENT_MAX_TURNS',
   'SECURITY_PIN_HASH',
   'IDLE_LOCK_MINUTES',
@@ -52,6 +58,7 @@ export let agentProvider: ProviderConfig | undefined; // from agent.yaml/main-co
 export let agentObsidianConfig: { vault: string; folders: string[]; readOnly?: string[] } | undefined;
 export let agentSystemPrompt: string | undefined; // loaded from agents/{id}/CLAUDE.md
 export let agentMcpAllowlist: string[] | undefined; // from agent.yaml mcp_servers
+export let agentSkillsAllowlist: string[] | undefined; // from agent.yaml skills_allowlist
 
 export function setAgentOverrides(opts: {
   agentId: string;
@@ -62,6 +69,7 @@ export function setAgentOverrides(opts: {
   obsidian?: { vault: string; folders: string[]; readOnly?: string[] };
   systemPrompt?: string;
   mcpServers?: string[];
+  skillsAllowlist?: string[];
 }): void {
   AGENT_ID = opts.agentId;
   activeBotToken = opts.botToken;
@@ -71,6 +79,7 @@ export function setAgentOverrides(opts: {
   agentObsidianConfig = opts.obsidian;
   agentSystemPrompt = opts.systemPrompt;
   agentMcpAllowlist = opts.mcpServers;
+  agentSkillsAllowlist = opts.skillsAllowlist;
 }
 
 export const TELEGRAM_BOT_TOKEN =
@@ -79,6 +88,29 @@ export const TELEGRAM_BOT_TOKEN =
 // Only respond to this Telegram chat ID. Set this after getting your ID via /chatid.
 export const ALLOWED_CHAT_ID =
   process.env.ALLOWED_CHAT_ID || envConfig.ALLOWED_CHAT_ID || '';
+
+// ── Messenger adapter selection ──────────────────────────────────────
+// Which messenger front-end runs: 'telegram' (default, grammy via bot.ts)
+// or 'signal' (signal-cli JSON-RPC via signal-bot.ts). Picked once at
+// startup in index.ts; the two code paths never run simultaneously.
+export type MessengerType = 'telegram' | 'signal';
+export const MESSENGER_TYPE: MessengerType =
+  ((process.env.MESSENGER_TYPE || envConfig.MESSENGER_TYPE || 'telegram').toLowerCase() as MessengerType);
+
+// ── Signal (alternative messenger via signal-cli) ────────────────────
+export const SIGNAL_PHONE_NUMBER =
+  process.env.SIGNAL_PHONE_NUMBER || envConfig.SIGNAL_PHONE_NUMBER || '';
+export const SIGNAL_RPC_HOST =
+  process.env.SIGNAL_RPC_HOST || envConfig.SIGNAL_RPC_HOST || '127.0.0.1';
+export const SIGNAL_RPC_PORT = parseInt(
+  process.env.SIGNAL_RPC_PORT || envConfig.SIGNAL_RPC_PORT || '7583',
+  10,
+);
+// Comma-separated list of allowed sender numbers. Messages from anyone
+// else get dropped with a single audit entry. Usually just your own number.
+export const SIGNAL_AUTHORIZED_RECIPIENTS = (
+  process.env.SIGNAL_AUTHORIZED_RECIPIENTS || envConfig.SIGNAL_AUTHORIZED_RECIPIENTS || ''
+).split(',').map((s) => s.trim()).filter(Boolean);
 
 export const WHATSAPP_ENABLED =
   (process.env.WHATSAPP_ENABLED || envConfig.WHATSAPP_ENABLED || '').toLowerCase() === 'true';
@@ -98,7 +130,11 @@ const __dirname = path.dirname(__filename);
 // The SDK uses this as cwd, which causes Claude Code to load our CLAUDE.md
 // and all global skills from ~/.claude/skills/ via settingSources.
 export const PROJECT_ROOT = path.resolve(__dirname, '..');
-export const STORE_DIR = path.resolve(PROJECT_ROOT, 'store');
+// STORE_DIR can be overridden via CLAUDECLAW_STORE_DIR so tests (or other
+// isolated invocations) don't write to the live DB at store/claudeclaw.db.
+export const STORE_DIR = process.env.CLAUDECLAW_STORE_DIR
+  ? path.resolve(process.env.CLAUDECLAW_STORE_DIR)
+  : path.resolve(PROJECT_ROOT, 'store');
 
 // ── External config directory ────────────────────────────────────────
 // Personal config files (CLAUDE.md, agent.yaml, agent CLAUDE.md) can live
@@ -131,12 +167,22 @@ export const TYPING_REFRESH_MS = 4000;
 
 // Maximum time (ms) an agent query can run before being auto-aborted.
 // Safety net for truly stuck commands (e.g. recursive `find /`).
-// Default: 15 minutes. Use /stop in Telegram to manually kill a running query.
-// Previously 5 min, which caused mid-execution timeouts on bulk API work
-// (posting YouTube comments, sending multiple messages) leading to duplicate posts.
+// Default: 30 minutes. Use /stop in Telegram to manually kill a running query.
+// History: 5 min was too tight (mid-execution timeouts on bulk API work,
+// duplicate posts). 15 min still hit the ceiling on complex multi-step
+// refactors and large codebase searches. 30 min covers the 95th percentile
+// without being absurd; stuck agents are still contained inside the window,
+// and users who prefer faster feedback can dial it down.
 export const AGENT_TIMEOUT_MS = parseInt(
-  process.env.AGENT_TIMEOUT_MS || envConfig.AGENT_TIMEOUT_MS || '900000',
+  process.env.AGENT_TIMEOUT_MS || envConfig.AGENT_TIMEOUT_MS || '1800000',
   10,
+);
+
+// Mission task timeout — per-task overrides take priority, this is the global default.
+// Floor of 60 s to prevent misconfiguration.
+export const MISSION_TIMEOUT_MS = Math.max(
+  60_000,
+  parseInt(process.env.MISSION_TIMEOUT_MS || envConfig.MISSION_TIMEOUT_MS || '900000', 10),
 );
 
 // Maximum number of agentic turns (tool-use rounds) per query.

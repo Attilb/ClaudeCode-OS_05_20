@@ -5,7 +5,7 @@ import { serve } from '@hono/node-server';
 
 import fs from 'fs';
 import path from 'path';
-import { AGENT_ID, ALLOWED_CHAT_ID, DASHBOARD_PORT, DASHBOARD_TOKEN, PROJECT_ROOT, STORE_DIR, WHATSAPP_ENABLED, SLACK_USER_TOKEN, CONTEXT_LIMIT, agentDefaultModel } from './config.js';
+import { AGENT_ID, ALLOWED_CHAT_ID, DASHBOARD_PORT, DASHBOARD_TOKEN, MESSENGER_TYPE, PROJECT_ROOT, STORE_DIR, WHATSAPP_ENABLED, SLACK_USER_TOKEN, CONTEXT_LIMIT, agentDefaultModel } from './config.js';
 import crypto from 'crypto';
 import {
   getAllScheduledTasks,
@@ -35,6 +35,7 @@ import {
   deleteMissionTask,
   reassignMissionTask,
   assignMissionTask,
+  updateMissionTaskTimeout,
   getUnassignedMissionTasks,
   getMissionTaskHistory,
   getAuditLog,
@@ -79,12 +80,12 @@ import {
   suggestBotNames,
   isAgentRunning,
 } from './agent-create.js';
-import { processMessageFromDashboard } from './bot.js';
+import { dispatchDashboardChatToAgent, processMessageFromDashboard } from './bot.js';
 import { getDashboardHtml } from './dashboard-html.js';
 import { getWarRoomHtml } from './warroom-html.js';
 import { WARROOM_ENABLED, WARROOM_PORT } from './config.js';
 import { logger } from './logger.js';
-import { getTelegramConnected, getBotInfo, chatEvents, getIsProcessing, abortActiveQuery, ChatEvent } from './state.js';
+import { getTelegramConnected, getBotInfo, chatEvents, getIsProcessing, abortActiveQuery, ChatEvent, readAgentConnState } from './state.js';
 
 const DASHBOARD_SESSION_COOKIE = 'claudeclaw_dashboard_token';
 
@@ -709,12 +710,14 @@ export function startDashboard(botApi?: Api<RawApi>): void {
       prompt?: string;
       assigned_agent?: string;
       priority?: number;
+      timeout_ms?: number;
     }>();
 
     const title = body?.title?.trim();
     const prompt = body?.prompt?.trim();
     const assignedAgent = body?.assigned_agent?.trim() || null;
     const priority = Math.max(0, Math.min(10, body?.priority ?? 0));
+    const timeoutMs = body?.timeout_ms ? Math.max(60_000, body.timeout_ms) : null;
 
     if (!title || title.length > 200) return c.json({ error: 'title required (max 200 chars)' }, 400);
     if (!prompt || prompt.length > 10000) return c.json({ error: 'prompt required (max 10000 chars)' }, 400);
@@ -728,7 +731,7 @@ export function startDashboard(botApi?: Api<RawApi>): void {
     }
 
     const id = crypto.randomBytes(4).toString('hex');
-    createMissionTask(id, title, prompt, assignedAgent, 'dashboard', priority);
+    createMissionTask(id, title, prompt, assignedAgent, 'dashboard', priority, timeoutMs);
 
     const task = getMissionTask(id);
     return c.json({ task }, 201);
@@ -771,7 +774,20 @@ export function startDashboard(botApi?: Api<RawApi>): void {
 
   app.patch('/api/mission/tasks/:id', async (c) => {
     const id = c.req.param('id');
-    const body = await c.req.json<{ assigned_agent?: string }>();
+    const body = await c.req.json<{ assigned_agent?: string; timeout_ms?: number }>();
+
+    if (body?.timeout_ms !== undefined) {
+      const task = getMissionTask(id);
+      if (!task) return c.json({ error: 'Not found' }, 404);
+      if (['completed', 'failed', 'cancelled'].includes(task.status)) {
+        return c.json({ error: 'Cannot change timeout on a finished task' }, 422);
+      }
+      const newTimeout = Math.max(60_000, body.timeout_ms);
+      const changed = updateMissionTaskTimeout(id, newTimeout);
+      if (!changed) return c.json({ error: 'Task is no longer running' }, 422);
+      if (!body?.assigned_agent) return c.json({ ok: true, timeout_ms: newTimeout });
+    }
+
     const newAgent = body?.assigned_agent?.trim();
     if (!newAgent) return c.json({ error: 'assigned_agent required' }, 400);
     const validAgents = ['main', ...listAgentIds()];
@@ -1003,6 +1019,9 @@ export function startDashboard(botApi?: Api<RawApi>): void {
       compactions,
       sessionAge,
       model: agentDefaultModel || 'sonnet-4-6',
+      messengerType: MESSENGER_TYPE,
+      messengerConnected: getTelegramConnected(),
+      // Back-compat alias — pre-Signal clients still read telegramConnected.
       telegramConnected: getTelegramConnected(),
       waConnected: WHATSAPP_ENABLED,
       slackConnected: !!SLACK_USER_TOKEN,
@@ -1088,6 +1107,11 @@ export function startDashboard(botApi?: Api<RawApi>): void {
           } catch { /* process not running */ }
         }
         const stats = getAgentTokenStats(id);
+        // Per-agent Telegram state: read from the conn file the agent
+        // process writes on setTelegramConnected. Falls back to false
+        // when the agent isn't running or hasn't emitted state yet.
+        const connState = running ? readAgentConnState(id) : null;
+        const telegramConnected = connState?.telegram ?? false;
         return {
           id,
           name: config.name,
@@ -1097,10 +1121,11 @@ export function startDashboard(botApi?: Api<RawApi>): void {
           running,
           todayTurns: stats.todayTurns,
           todayCost: stats.todayCost,
+          telegramConnected,
         };
       } catch {
         const fallbackName = id.charAt(0).toUpperCase() + id.slice(1);
-        return { id, name: fallbackName, description: '', model: 'unknown', provider: { type: 'opencode' }, running: false, todayTurns: 0, todayCost: 0 };
+        return { id, name: fallbackName, description: '', model: 'unknown', provider: { type: 'opencode' }, running: false, todayTurns: 0, todayCost: 0, telegramConnected: false };
       }
     });
 
@@ -1120,13 +1145,25 @@ export function startDashboard(botApi?: Api<RawApi>): void {
         } catch { /* not running */ }
       }
       const mainStats = getAgentTokenStats('main');
+      // Main runs the dashboard — in-process getTelegramConnected() is
+      // authoritative; no need to go through the conn file for main itself.
+      const mainTelegramConnected = mainRunning ? getTelegramConnected() : false;
       allAgents = [
-        { id: 'main', name: 'Main', description: getMainDescription(), model: getMainProviderConfig().type === 'claude' ? (getMainProviderConfig().model ?? DEFAULT_CLAUDE_MODEL) : undefined, provider: getMainProviderConfig(), running: mainRunning, todayTurns: mainStats.todayTurns, todayCost: mainStats.todayCost },
+        { id: 'main', name: 'Main', description: getMainDescription(), model: getMainProviderConfig().type === 'claude' ? (getMainProviderConfig().model ?? DEFAULT_CLAUDE_MODEL) : undefined, provider: getMainProviderConfig(), running: mainRunning, todayTurns: mainStats.todayTurns, todayCost: mainStats.todayCost, telegramConnected: mainTelegramConnected },
         ...agents,
       ];
     } else {
+      // Main was in listAgentIds; its entry came from the loop above and
+      // already has a telegramConnected field. Same for sub-agents.
+      // Override main's description and — since main runs the dashboard —
+      // its telegramConnected from the in-process getter rather than the
+      // conn file (which main also writes, but in-process is zero-latency).
+      const mainFromLoop = agents.find((a) => a.id === 'main');
+      const mainTelegramConnected = mainFromLoop?.running ? getTelegramConnected() : false;
       allAgents = [
-        ...agents.filter((a) => a.id === 'main').map((a) => ({ ...a, description: getMainDescription() })),
+        ...agents
+          .filter((a) => a.id === 'main')
+          .map((a) => ({ ...a, description: getMainDescription(), telegramConnected: mainTelegramConnected })),
         ...agents.filter((a) => a.id !== 'main'),
       ];
     }
@@ -1435,16 +1472,24 @@ export function startDashboard(botApi?: Api<RawApi>): void {
     return c.json({ turns });
   });
 
-  // Send message from dashboard
+  // Send message from dashboard.
+  // If agent_id is omitted or matches the hosting process, run in-process.
+  // Otherwise route via the mission-task queue to that agent's process.
   app.post('/api/chat/send', async (c) => {
     if (!botApi) return c.json({ error: 'Bot API not available' }, 503);
-    const body = await c.req.json<{ message?: string }>();
+    const body = await c.req.json<{ message?: string; agent_id?: string }>();
     const message = body?.message?.trim();
     if (!message) return c.json({ error: 'message required' }, 400);
 
+    const targetAgent = body?.agent_id?.trim() || AGENT_ID;
+
     // Fire-and-forget: response comes via SSE
-    void processMessageFromDashboard(botApi, message);
-    return c.json({ ok: true });
+    if (targetAgent === AGENT_ID) {
+      void processMessageFromDashboard(botApi, message);
+    } else {
+      dispatchDashboardChatToAgent(message, targetAgent);
+    }
+    return c.json({ ok: true, agent_id: targetAgent });
   });
 
   // Abort current processing

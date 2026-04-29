@@ -66,6 +66,13 @@ const WARROOM_ENABLED = warroomEnabled;
   .mem-expand.open .mem-preview { display: none; }
   /* Task prompt text */
   .task-prompt { transition: filter 0.2s; cursor: pointer; }
+  .task-title-wrap { position: relative; cursor: default; }
+  #task-popup-float { position: fixed; z-index: 60; background: #1e1e2e; border: 1px solid #333; border-radius: 10px; padding: 10px 14px; box-shadow: 0 8px 24px rgba(0,0,0,0.6); min-width: 200px; display: none; }
+  .timer-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .timer-bar { flex: 1; height: 6px; background: #2a2a2a; border-radius: 3px; overflow: hidden; }
+  .timer-bar-fill { height: 100%; border-radius: 3px; transition: width 0.3s; }
+  .timer-adj { background: none; border: 1px solid #444; color: #aaa; border-radius: 4px; padding: 1px 6px; font-size: 11px; cursor: pointer; }
+  .timer-adj:hover { border-color: #888; color: #fff; }
   .device-badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; }
   .device-mobile { background: #1e3a5f; color: #60a5fa; }
   .device-desktop { background: #3b1f5e; color: #c084fc; }
@@ -129,6 +136,10 @@ const WARROOM_ENABLED = warroomEnabled;
   .chat-bubble code { background: rgba(255,255,255,0.1); padding: 1px 4px; border-radius: 3px; font-size: 13px; }
   .chat-bubble pre { background: #111; padding: 8px 10px; border-radius: 6px; overflow-x: auto; margin: 6px 0; font-size: 12px; }
   .chat-bubble pre code { background: none; padding: 0; }
+  .code-block-wrap { position: relative; }
+  .code-block-wrap .copy-btn { position: absolute; top: 4px; right: 4px; background: #2a2a2a; border: 1px solid #3a3a3a; color: #9ca3af; font-size: 11px; padding: 2px 8px; border-radius: 4px; cursor: pointer; opacity: 0; transition: opacity 0.15s; z-index: 1; }
+  .code-block-wrap:hover .copy-btn { opacity: 1; }
+  .copy-btn.copied { color: #6ee7b7; border-color: #064e3b; }
   .chat-bubble table { border-collapse: collapse; width: 100%; font-size: 11px; margin: 6px 0; display: block; overflow-x: auto; }
   .chat-bubble th, .chat-bubble td { padding: 3px 6px; border-bottom: 1px solid #2a2a2a; text-align: left; white-space: nowrap; }
   .chat-bubble th { color: #a5b4fc; font-weight: 600; }
@@ -438,11 +449,21 @@ const WARROOM_ENABLED = warroomEnabled;
         <option value="5" selected>Medium</option>
         <option value="10">High</option>
       </select>
+      <select id="mission-timeout" style="background:#1a1a1a;border:1px solid #2a2a2a;border-radius:8px;padding:6px 10px;color:#e0e0e0;font-size:12px;outline:none">
+        <option value="">Timeout: default</option>
+        <option value="300000">5 min</option>
+        <option value="600000">10 min</option>
+        <option value="900000" selected>15 min</option>
+        <option value="1800000">30 min</option>
+        <option value="3600000">60 min</option>
+      </select>
       <button onclick="createMissionTask()" style="flex:1;background:#4f46e5;color:#fff;border:none;border-radius:8px;padding:8px;font-size:13px;font-weight:600;cursor:pointer">Create</button>
     </div>
     <div id="mission-error" class="text-red-400 text-xs mt-2" style="display:none"></div>
   </div>
 </div>
+
+<div id="task-popup-float"></div>
 
 <!-- Agent Detail Modal -->
 <div id="agent-modal-overlay" style="position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:40;opacity:0;pointer-events:none;transition:opacity 0.2s"></div>
@@ -1042,7 +1063,12 @@ async function loadHealth() {
     document.getElementById('health-age').textContent = data.sessionAge;
 
     const tgPill = document.getElementById('tg-pill');
-    tgPill.className = 'pill ' + (data.telegramConnected ? 'pill-connected' : 'pill-disconnected');
+    // Relabel based on active messenger — the element id stays 'tg-pill'
+    // for back-compat with pre-Signal builds, but Signal users see "Signal".
+    var messengerLabel = (data.messengerType || 'telegram') === 'signal' ? 'Signal' : 'Telegram';
+    tgPill.textContent = messengerLabel;
+    var isConnected = data.messengerConnected !== undefined ? data.messengerConnected : data.telegramConnected;
+    tgPill.className = 'pill ' + (isConnected ? 'pill-connected' : 'pill-disconnected');
     const waPill = document.getElementById('wa-pill');
     waPill.className = 'pill ' + (data.waConnected ? 'pill-connected' : 'pill-disconnected');
     const slackPill = document.getElementById('slack-pill');
@@ -1084,6 +1110,36 @@ async function loadTokens() {
 
 function escapeHtml(s) {
   return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function copyCode(btn) {
+  var code = btn.parentElement.querySelector('code');
+  if (!code) return;
+  var text = code.textContent;
+  var onDone = function() {
+    btn.textContent = 'Copied';
+    btn.classList.add('copied');
+    setTimeout(function() { btn.textContent = 'Copy'; btn.classList.remove('copied'); }, 1500);
+  };
+  var onFail = function() {
+    btn.textContent = 'Failed';
+    setTimeout(function() { btn.textContent = 'Copy'; }, 1500);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(onDone, onFail);
+    return;
+  }
+  try {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (ok) onDone(); else onFail();
+  } catch (e) { onFail(); }
 }
 
 async function loadInfo() {
@@ -1680,11 +1736,24 @@ async function loadAgents() {
       const isMain = a.id === 'main';
       const dragAttrs = isMain ? '' : ' draggable="true" ondragstart="agentDragStart(event)" ondragend="agentDragEnd(event)" ondragover="agentDragOver(event)" ondrop="agentDrop(event)"';
       const grabCursor = isMain ? '' : 'cursor:grab;';
+      // Per-agent Telegram pill — small indicator next to the agent
+      // name showing whether this agent's Telegram bot is connected.
+      // The header pill reflects only main's state; this surfaces
+      // per-agent drops so sub-agents are visibly tracked too.
+      // Green when connected, red when configured-but-disconnected,
+      // hidden entirely if the agent isn't currently running (the
+      // off/live dot below already conveys process state).
+      let tgPill = '';
+      if (a.running) {
+        const cls = a.telegramConnected ? 'pill-connected' : 'pill-disconnected';
+        const title = a.telegramConnected ? 'Telegram connected' : 'Telegram disconnected';
+        tgPill = '<span class="pill ' + cls + '" title="' + title + '" style="font-size:10px;padding:1px 6px;margin-left:4px">TG</span>';
+      }
       return '<div class="card clickable-card"' + dragAttrs + ' style="min-width:150px;flex:1;max-width:220px;border-left:3px solid ' + color + ';' + grabCursor + 'transition:opacity 0.15s,transform 0.15s" data-agent="' + a.id + '" onclick="toggleAgentDetail(this.dataset.agent)">' +
         '<div style="display:flex;gap:10px;align-items:flex-start">' +
           avatarImg +
           '<div style="flex:1;min-width:0">' +
-            '<div class="font-bold text-white text-sm">' + a.name + '</div>' +
+            '<div class="font-bold text-white text-sm">' + a.name + tgPill + '</div>' +
             descBlock +
             '<div class="text-xs mt-1">' + dot + ' ' + statusText + '</div>' +
             modelSelect +
@@ -2493,7 +2562,7 @@ function renderMissionCard(t) {
       '<span style="color:#6b7280;font-size:10px;margin-top:2px">&#9656;</span>' +
       '<span style="flex:1">' + snippet + ' <span class="text-gray-600">' + durationStr + '</span></span>' +
       '</summary>' +
-      '<pre class="text-xs text-gray-400 mt-2 p-2 bg-[#141414] border border-[#2a2a2a] rounded whitespace-pre-wrap break-words" style="max-height:200px;overflow-y:auto">' + escapeHtml(t.result.slice(0, 2000)) + (t.result.length > 2000 ? '\\n\\n...[truncated]' : '') + '</pre>' +
+      '<div class="code-block-wrap"><button class="copy-btn" onclick="copyCode(this)">Copy</button><pre class="text-xs text-gray-400 mt-2 p-2 bg-[#141414] border border-[#2a2a2a] rounded whitespace-pre-wrap break-words" style="max-height:200px;overflow-y:auto"><code>' + escapeHtml(t.result.slice(0, 2000)) + (t.result.length > 2000 ? '\\n\\n...[truncated]' : '') + '</code></pre></div>' +
       '</details>';
   } else if (t.status === 'running') {
     resultHtml = '<div class="mt-2 flex items-center gap-2">' +
@@ -2513,9 +2582,13 @@ function renderMissionCard(t) {
 
   const draggable = t.status === 'queued' ? ' draggable="true" ondragstart="missionDragStart(event)" ondragend="missionDragEnd(event)"' : '';
   const grabStyle = t.status === 'queued' ? 'cursor:grab;' : '';
+  const titleInner = escapeHtml(t.title);
+  const titleHtml = t.status === 'running'
+    ? '<span class="task-title-wrap text-xs font-semibold text-white" data-task-id="' + t.id + '" data-task-started="' + (t.started_at || '') + '" data-task-timeout="' + (t.timeout_ms || '') + '" onmouseenter="showTaskPopup(this)" onmouseleave="hideTaskPopup()" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + titleInner + '</span>'
+    : '<span class="text-xs font-semibold text-white" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + titleInner + '</span>';
   return '<div data-mid="' + t.id + '"' + draggable + ' style="background:#1a1a1a;border:1px solid #2a2a2a;border-radius:8px;padding:10px;margin-bottom:8px;' + grabStyle + 'transition:opacity 0.15s">' +
     '<div class="flex items-center justify-between mb-1">' +
-      '<span class="text-xs font-semibold text-white" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(t.title) + '</span>' +
+      titleHtml +
       '<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:' + priorityDot + ';margin-left:6px;flex-shrink:0" title="Priority: ' + t.priority + '"></span>' +
     '</div>' +
     '<div class="flex items-center justify-between">' +
@@ -2686,24 +2759,32 @@ function closeMissionModal() {
   document.getElementById('mission-title').value = '';
   document.getElementById('mission-prompt').value = '';
   document.getElementById('mission-priority').value = '5';
+  document.getElementById('mission-timeout').value = '900000';
   document.getElementById('mission-error').style.display = 'none';
 }
-document.getElementById('mission-overlay').addEventListener('click', closeMissionModal);
+document.addEventListener('DOMContentLoaded', function() {
+  document.getElementById('mission-overlay').addEventListener('click', closeMissionModal);
+});
 
 async function createMissionTask() {
   const title = document.getElementById('mission-title').value.trim();
   const prompt = document.getElementById('mission-prompt').value.trim();
   const priority = parseInt(document.getElementById('mission-priority').value, 10);
+  const timeoutVal = document.getElementById('mission-timeout').value;
+  const timeout_ms = timeoutVal ? parseInt(timeoutVal, 10) : null;
   const errEl = document.getElementById('mission-error');
 
   if (!title) { errEl.textContent = 'Title is required'; errEl.style.display = ''; return; }
   if (!prompt) { errEl.textContent = 'Prompt is required'; errEl.style.display = ''; return; }
 
+  var payload = { title: title, prompt: prompt, priority: priority };
+  if (timeout_ms) payload.timeout_ms = timeout_ms;
+
   try {
     const res = await fetch(BASE + '/api/mission/tasks?token=' + TOKEN, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: title, prompt: prompt, priority: priority }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
       const data = await res.json();
@@ -2717,6 +2798,70 @@ async function createMissionTask() {
     errEl.textContent = 'Network error';
     errEl.style.display = '';
   }
+}
+
+// ── Task Timeout Popup ───────────────────────────────────────────────
+
+function fmtMs(ms) {
+  if (ms >= 3600000) return Math.round(ms / 3600000) + 'h';
+  if (ms >= 60000) return Math.round(ms / 60000) + 'm';
+  return Math.round(ms / 1000) + 's';
+}
+
+var popupHideTimer = null;
+function showTaskPopup(el) {
+  clearTimeout(popupHideTimer);
+  var popup = document.getElementById('task-popup-float');
+  var taskId = el.dataset.taskId;
+  var startedAt = parseInt(el.dataset.taskStarted || '0', 10);
+  var timeoutMs = parseInt(el.dataset.taskTimeout || '0', 10) || 900000;
+  var nowSec = Math.floor(Date.now() / 1000);
+  var elapsedMs = startedAt ? (nowSec - startedAt) * 1000 : 0;
+  var pct = Math.min(100, Math.round((elapsedMs / timeoutMs) * 100));
+  var barColor = pct > 80 ? '#ef4444' : pct > 50 ? '#fbbf24' : '#60a5fa';
+
+  popup.innerHTML =
+    '<div class="timer-row">' +
+      '<span class="text-xs text-gray-400">' + fmtMs(elapsedMs) + ' / ' + fmtMs(timeoutMs) + '</span>' +
+    '</div>' +
+    '<div class="timer-bar"><div class="timer-bar-fill" style="width:' + pct + '%;background:' + barColor + '"></div></div>' +
+    '<div class="flex gap-2 mt-2">' +
+      '<button class="timer-adj" onclick="adjustTimeout(\\''+taskId+'\\', ' + timeoutMs + ' + 300000)">+5m</button>' +
+      '<button class="timer-adj" onclick="adjustTimeout(\\''+taskId+'\\', ' + timeoutMs + ' + 600000)">+10m</button>' +
+      '<button class="timer-adj" onclick="adjustTimeout(\\''+taskId+'\\', ' + timeoutMs + ' + 1800000)">+30m</button>' +
+    '</div>' +
+    '<div class="text-[10px] text-gray-500 mt-2 leading-tight">Applies to the next run. The current attempt keeps its original timeout.</div>';
+
+  var rect = el.getBoundingClientRect();
+  popup.style.top = (rect.bottom + 8) + 'px';
+  popup.style.left = rect.left + 'px';
+  popup.style.display = 'block';
+}
+
+function hideTaskPopup(delay) {
+  popupHideTimer = setTimeout(function() {
+    document.getElementById('task-popup-float').style.display = 'none';
+  }, delay || 300);
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+  var popup = document.getElementById('task-popup-float');
+  if (popup) {
+    popup.addEventListener('mouseenter', function() { clearTimeout(popupHideTimer); });
+    popup.addEventListener('mouseleave', function() { hideTaskPopup(); });
+  }
+});
+
+async function adjustTimeout(taskId, newMs) {
+  try {
+    await fetch(BASE + '/api/mission/tasks/' + taskId + '?token=' + TOKEN, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timeout_ms: newMs }),
+    });
+    document.getElementById('task-popup-float').style.display = 'none';
+    await loadMissionControl();
+  } catch(e) { console.error('adjustTimeout failed:', e); }
 }
 
 // ── Task History Drawer ──────────────────────────────────────────────
@@ -2754,7 +2899,7 @@ async function loadHistoryPage() {
       }
       var date = new Date(t.completed_at * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
       var time = new Date(t.completed_at * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-      var resultHtml = t.result ? '<details class="mt-2"><summary class="text-xs text-gray-500 cursor-pointer">View result</summary><pre class="text-xs text-gray-400 mt-1 whitespace-pre-wrap break-words" style="max-height:200px;overflow-y:auto">' + escapeHtml(t.result.slice(0, 2000)) + '</pre></details>' : '';
+      var resultHtml = t.result ? '<details class="mt-2"><summary class="text-xs text-gray-500 cursor-pointer">View result</summary><div class="code-block-wrap"><button class="copy-btn" onclick="copyCode(this)">Copy</button><pre class="text-xs text-gray-400 mt-1 whitespace-pre-wrap break-words" style="max-height:200px;overflow-y:auto"><code>' + escapeHtml(t.result.slice(0, 2000)) + '</code></pre></div></details>' : '';
       var errorHtml = t.error ? '<div class="text-xs text-red-400 mt-1">' + escapeHtml(t.error.slice(0, 200)) + '</div>' : '';
       return '<div style="background:#1a1a1a;border:1px solid #2a2a2a;border-radius:8px;padding:12px;margin-bottom:8px">' +
         '<div class="flex items-center justify-between mb-1">' +
@@ -2816,6 +2961,13 @@ let chatHistoryLoaded = false;
 let unreadCount = 0;
 let chatAgents = [];
 let activeAgentTab = 'all';
+// Per-agent "in flight" set. processing:true adds, processing:false removes.
+// Drives the typing indicator on tab switch so work you can't see is still
+// rendered when you return.
+const busyAgents = new Set();
+// Per-agent unread set. Populated when an assistant_message lands on a tab
+// that isn't currently active.
+const unreadAgents = new Set();
 
 function openChat() {
   chatOpen = true;
@@ -2859,14 +3011,54 @@ async function loadAgentTabs() {
     chatAgents.forEach(function(a) {
       const tab = document.createElement('button');
       tab.className = 'chat-agent-tab' + (activeAgentTab === a.id ? ' active' : '');
+      tab.dataset.agent = a.id;
       const dot = document.createElement('span');
       dot.className = 'agent-dot ' + (a.running ? 'live' : 'dead');
       tab.appendChild(dot);
       tab.appendChild(document.createTextNode(a.name || (a.id.charAt(0).toUpperCase() + a.id.slice(1))));
+      // Busy spinner (thinking) — separate from the green unread dot.
+      const busyMark = document.createElement('span');
+      busyMark.className = 'tab-busy';
+      busyMark.textContent = '…';
+      busyMark.style.cssText = 'display:none;margin-left:6px;color:#f59e0b;font-weight:bold';
+      tab.appendChild(busyMark);
+      const unreadDot = document.createElement('span');
+      unreadDot.className = 'tab-unread';
+      unreadDot.style.cssText = 'display:none;width:6px;height:6px;border-radius:50%;background:#22c55e;margin-left:6px;vertical-align:middle';
+      tab.appendChild(unreadDot);
       tab.onclick = function() { switchAgentTab(a.id, this); };
       container.appendChild(tab);
     });
+    refreshUnreadBadges();
+    refreshBusyBadges();
   } catch(e) { console.error('Agent tabs error', e); }
+}
+
+// Tab filter: "all" passes everything; an agent tab only renders events
+// whose agentId matches. Older events without agentId are treated as "main"
+// for backward compatibility.
+function eventBelongsToActiveTab(ev) {
+  if (activeAgentTab === 'all') return true;
+  const eventAgent = ev && ev.agentId ? ev.agentId : 'main';
+  return eventAgent === activeAgentTab;
+}
+
+function refreshUnreadBadges() {
+  document.querySelectorAll('.chat-agent-tab').forEach(function(tab) {
+    const agent = tab.dataset.agent;
+    const badge = tab.querySelector('.tab-unread');
+    if (!badge) return;
+    badge.style.display = (agent && unreadAgents.has(agent)) ? 'inline-block' : 'none';
+  });
+}
+
+function refreshBusyBadges() {
+  document.querySelectorAll('.chat-agent-tab').forEach(function(tab) {
+    const agent = tab.dataset.agent;
+    const busy = tab.querySelector('.tab-busy');
+    if (!busy) return;
+    busy.style.display = (agent && busyAgents.has(agent)) ? 'inline-block' : 'none';
+  });
 }
 
 function switchAgentTab(agentId, el) {
@@ -2874,6 +3066,15 @@ function switchAgentTab(agentId, el) {
   document.querySelectorAll('.chat-agent-tab').forEach(function(t) { t.classList.remove('active'); });
   if (el) el.classList.add('active');
   chatHistoryLoaded = false;
+  // Reconcile the shared typing/progress bar against the set of busy agents.
+  const hasBusy = activeAgentTab === 'all'
+    ? busyAgents.size > 0
+    : busyAgents.has(activeAgentTab);
+  if (hasBusy) showTyping(); else hideTyping();
+  // Clear unread for the newly-active agent.
+  if (agentId !== 'all') unreadAgents.delete(agentId);
+  else unreadAgents.clear();
+  refreshUnreadBadges();
   loadChatHistory();
   loadSessionInfo();
 }
@@ -2930,12 +3131,21 @@ function connectChatSSE() {
 
   chatSSE.addEventListener('user_message', function(e) {
     const ev = JSON.parse(e.data);
+    if (!eventBelongsToActiveTab(ev)) return;
     appendChatBubble('user', ev.content, ev.source, true);
     if (!chatOpen) { unreadCount++; updateFabBadge(); }
   });
 
   chatSSE.addEventListener('assistant_message', function(e) {
     const ev = JSON.parse(e.data);
+    const evAgent = (ev && ev.agentId) ? ev.agentId : 'main';
+    if (!eventBelongsToActiveTab(ev)) {
+      // Reply landed on a tab the user isn't looking at — flag it.
+      unreadAgents.add(evAgent);
+      refreshUnreadBadges();
+      if (!chatOpen) { unreadCount++; updateFabBadge(); }
+      return;
+    }
     appendChatBubble('assistant', ev.content, ev.source, true);
     hideTyping();
     if (!chatOpen) { unreadCount++; updateFabBadge(); }
@@ -2944,12 +3154,35 @@ function connectChatSSE() {
 
   chatSSE.addEventListener('processing', function(e) {
     const ev = JSON.parse(e.data);
+    const evAgent = (ev && ev.agentId) ? ev.agentId : 'main';
+    if (ev.processing) busyAgents.add(evAgent); else busyAgents.delete(evAgent);
+    refreshBusyBadges();
+    if (!eventBelongsToActiveTab(ev)) return;
     if (ev.processing) showTyping(); else hideTyping();
   });
 
   chatSSE.addEventListener('progress', function(e) {
     const ev = JSON.parse(e.data);
+    if (!eventBelongsToActiveTab(ev)) return;
     showProgress(ev.description);
+  });
+
+  // Mission task completion/timeout — refresh the task list. Not routed
+  // through showProgress because the event carries no description.
+  chatSSE.addEventListener('mission_update', function(e) {
+    try {
+      const ev = JSON.parse(e.data);
+      if (typeof loadMissionControl === 'function') loadMissionControl();
+      // If this is a chat-type mission completion, make sure the typing
+      // indicator is cleared — the per-agent processing event will arrive
+      // via the bot.ts poller, but clearing here first avoids flicker.
+      if (ev.content) {
+        try {
+          const payload = JSON.parse(ev.content);
+          if (payload.type === 'chat') hideTyping();
+        } catch { /* non-JSON content, ignore */ }
+      }
+    } catch { /* malformed event, ignore */ }
   });
 
   chatSSE.addEventListener('error', function(e) {
@@ -3029,7 +3262,7 @@ function renderMarkdown(text) {
   var tick = String.fromCharCode(96);
   var fence = tick + tick + tick;
   s = s.replace(new RegExp(fence + '(?:\\\\w*\\\\n)?([\\\\s\\\\S]*?)' + fence, 'g'), function(_, code) {
-    return preserve('<pre><code>' + escapeHtml(code.trim()) + '<\\/code><\\/pre>');
+    return preserve('<div class="code-block-wrap"><button class="copy-btn" onclick="copyCode(this)">Copy<\\/button><pre><code>' + escapeHtml(code.trim()) + '<\\/code><\\/pre><\\/div>');
   });
 
   // Tables: consecutive lines starting and ending with |
@@ -3113,11 +3346,15 @@ async function sendChatMessage() {
   autoResizeInput();
   // Disable send while processing
   document.getElementById('chat-send-btn').disabled = true;
+  // Route to the selected agent tab. "All" falls back to main so the
+  // default send still hits the hosting process, matching historical
+  // behavior.
+  const targetAgent = activeAgentTab === 'all' ? 'main' : activeAgentTab;
   try {
     await fetch(BASE + '/api/chat/send?token=' + TOKEN, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: text }),
+      body: JSON.stringify({ message: text, agent_id: targetAgent }),
     });
   } catch(e) {
     console.error('Send error', e);
