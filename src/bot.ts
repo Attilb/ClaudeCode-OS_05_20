@@ -41,6 +41,7 @@ import { buildCostFooter } from './cost-footer.js';
 import { setHighImportanceCallback } from './memory-ingest.js';
 import { messageQueue } from './message-queue.js';
 import { parseDelegation, delegateToAgent, getAvailableAgents } from './orchestrator.js';
+import { loadAgentConfig } from './agent-config.js';
 import { emitChatEvent, setProcessing, setActiveAbort, abortActiveQuery } from './state.js';
 import {
   isLocked,
@@ -1591,6 +1592,53 @@ export function createBot(): Bot {
 }
 
 /**
+/**
+ * Process a message received over the agent IPC channel.
+ * Uses this agent's live Claude session so dashboard messages routed here
+ * share context with the agent's Telegram conversation.
+ */
+export async function processIpcMessage(
+  text: string,
+  chatId: string,
+  onProgress: (msg: string) => void,
+): Promise<string> {
+  const sessionId = getSession(chatId, AGENT_ID);
+  const { contextText: memCtx } = await buildMemoryContext(chatId, text, AGENT_ID);
+
+  const parts: string[] = [];
+  if (agentSystemPrompt && !sessionId) {
+    parts.push(`[Agent role — follow these instructions]\n${agentSystemPrompt}\n[End agent role]`);
+  }
+  if (memCtx) parts.push(memCtx);
+  parts.push(text);
+  const fullMessage = parts.join('\n\n');
+
+  const abortCtrl = new AbortController();
+  const timer = setTimeout(() => abortCtrl.abort(), AGENT_TIMEOUT_MS);
+
+  try {
+    const result = await runAgent(
+      fullMessage,
+      sessionId,
+      () => {},
+      (event: AgentProgressEvent) => onProgress(event.description),
+      agentDefaultModel,
+      abortCtrl,
+      undefined,
+      agentMcpAllowlist,
+    );
+    clearTimeout(timer);
+    if (result.newSessionId) setSession(chatId, result.newSessionId, AGENT_ID);
+    const response = result.text?.trim() || 'Done.';
+    saveConversationTurn(chatId, text, response, result.newSessionId ?? sessionId, AGENT_ID);
+    return response;
+  } catch (err) {
+    clearTimeout(timer);
+    throw err;
+  }
+}
+
+/**
  * Process a message sent from the dashboard web UI.
  * Runs the agent pipeline and relays the response to Telegram.
  * Response is delivered via SSE (fire-and-forget from the caller's perspective).
@@ -1598,25 +1646,81 @@ export function createBot(): Bot {
 export async function processMessageFromDashboard(
   botApi: Api<RawApi>,
   text: string,
+  agentId?: string,
 ): Promise<void> {
   if (!ALLOWED_CHAT_ID) return;
 
   const chatIdStr = ALLOWED_CHAT_ID;
 
-  logger.info({ messageLen: text.length, source: 'dashboard' }, 'Processing dashboard message');
+  logger.info({ messageLen: text.length, source: 'dashboard', agentId }, 'Processing dashboard message');
 
   // Route through the message queue so dashboard messages wait for any
   // in-flight Telegram message or scheduled task to finish first.
-  messageQueue.enqueue(chatIdStr, () => processDashboardMessage(botApi, text, chatIdStr));
+  messageQueue.enqueue(chatIdStr, () => processDashboardMessage(botApi, text, chatIdStr, agentId));
 }
 
 async function processDashboardMessage(
   botApi: Api<RawApi>,
   text: string,
   chatIdStr: string,
+  agentId?: string,
 ): Promise<void> {
   emitChatEvent({ type: 'user_message', chatId: chatIdStr, content: text, source: 'dashboard' });
   setProcessing(chatIdStr, true);
+
+  // Route to a non-main agent — try the agent's live IPC session first,
+  // fall back to in-process delegation if the IPC server isn't registered.
+  if (agentId && agentId !== 'main') {
+    try {
+      const onDelegateProgress = (msg: string) => {
+        emitChatEvent({ type: 'progress', chatId: chatIdStr, description: msg });
+      };
+      let rawResponse: string;
+      try {
+        const { callAgentIpc } = await import('./agent-ipc.js');
+        rawResponse = await callAgentIpc(agentId, text, chatIdStr, onDelegateProgress, AGENT_TIMEOUT_MS);
+      } catch (ipcErr) {
+        logger.warn({ err: ipcErr, agentId }, 'IPC unavailable, falling back to in-process delegation');
+        const result = await delegateToAgent(agentId, text, chatIdStr, AGENT_ID, onDelegateProgress, AGENT_TIMEOUT_MS);
+        rawResponse = result.text?.trim() || 'Done.';
+      }
+      saveConversationTurn(chatIdStr, text, rawResponse, undefined, agentId);
+      const { text: responseText, files: delegateFileMarkers } = extractFileMarkers(rawResponse);
+      const cleanedForChat = responseText || (delegateFileMarkers.length > 0 ? '' : 'Done.');
+      if (cleanedForChat) {
+        emitChatEvent({ type: 'assistant_message', chatId: chatIdStr, content: cleanedForChat, source: 'dashboard', agentId });
+      }
+      for (const f of delegateFileMarkers) {
+        if (f.type !== 'photo') continue;
+        if (!/^https?:\/\//i.test(f.filePath)) continue;
+        emitChatEvent({ type: 'assistant_photo', chatId: chatIdStr, url: f.filePath, caption: f.caption, source: 'dashboard' });
+      }
+      if (responseText) {
+        try {
+          // Use the target agent's own bot token so the reply appears from
+          // that agent's Telegram bot, not from main.
+          let relayApi: Api<RawApi> = botApi;
+          try {
+            const targetConfig = loadAgentConfig(agentId);
+            if (targetConfig.botToken) relayApi = new Api(targetConfig.botToken);
+          } catch {
+            // Fall back to main bot if config can't be loaded
+          }
+          for (const part of splitMessage(formatForTelegram(responseText))) {
+            await relayApi.sendMessage(parseInt(chatIdStr), part, { parse_mode: 'HTML' });
+          }
+        } catch (relayErr: any) {
+          logger.warn({ err: relayErr }, 'Telegram relay failed for delegated dashboard message');
+        }
+      }
+    } catch (err) {
+      logger.error({ err, agentId }, 'Delegation from dashboard failed');
+      emitChatEvent({ type: 'error', chatId: chatIdStr, content: `Delegation to ${agentId} failed. Check the logs.` });
+    } finally {
+      setProcessing(chatIdStr, false);
+    }
+    return;
+  }
 
   try {
     const sessionId = getSession(chatIdStr, AGENT_ID);
