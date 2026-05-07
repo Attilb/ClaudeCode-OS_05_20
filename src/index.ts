@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { execSync } from 'child_process';
 
 import { loadAgentConfig, listAgentIds, resolveAgentDir, resolveAgentClaudeMd, refreshWarRoomRoster } from './agent-config.js';
 import { createBot } from './bot.js';
@@ -17,7 +18,7 @@ import { initOAuthHealthCheck } from './oauth-health.js';
 import { initOrchestrator } from './orchestrator.js';
 import { initScheduler } from './scheduler.js';
 import { setTelegramConnected, setBotInfo } from './state.js';
-import { getVenvPython, killProcess } from './platform.js';
+import { getVenvPython, killProcess, isProcessAlive } from './platform.js';
 
 // Parse --agent flag
 const agentFlagIndex = process.argv.indexOf('--agent');
@@ -88,20 +89,60 @@ function showBanner(): void {
 
 function acquireLock(): void {
   fs.mkdirSync(STORE_DIR, { recursive: true });
+  let stalePid: number | null = null;
   try {
     if (fs.existsSync(PID_FILE)) {
       const old = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
       if (!isNaN(old) && old !== process.pid) {
-        killProcess(old);
-        try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); } catch { /* ok */ }
+        if (isProcessAlive(old) && isOurProcess(old)) {
+          // Try graceful shutdown, then escalate to SIGKILL.
+          killProcess(old);
+          const deadline = Date.now() + 5000;
+          while (Date.now() < deadline && isProcessAlive(old)) {
+            try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); } catch { /* ok */ }
+          }
+          if (isProcessAlive(old)) killProcess(old, true);
+        } else {
+          stalePid = old;
+        }
       }
     }
-  } catch { /* ignore */ }
-  fs.writeFileSync(PID_FILE, String(process.pid), { mode: 0o600 });
+  } catch (err) {
+    logger.warn({ err }, 'acquireLock: error inspecting existing pidfile');
+  }
+  try {
+    fs.writeFileSync(PID_FILE, String(process.pid), { mode: 0o600 });
+  } catch (err) {
+    logger.error({ err, pidFile: PID_FILE }, 'acquireLock: failed to write pidfile');
+    throw err;
+  }
+  if (stalePid !== null) {
+    logger.info({ stalePid, ourPid: process.pid }, 'Took over stale lock');
+  }
+}
+
+function isOurProcess(pid: number): boolean {
+  if (!Number.isFinite(pid) || pid <= 0) return false;
+  try {
+    if (process.platform === 'win32') {
+      const out = execSync(`wmic process where ProcessId=${pid} get CommandLine /value`, {
+        stdio: 'pipe',
+        encoding: 'utf-8',
+      });
+      return out.includes('dist\\index.js') || out.includes('dist/index.js');
+    }
+    const out = execSync(`ps -p ${pid} -o command=`, { stdio: 'pipe', encoding: 'utf-8' });
+    return out.includes('dist/index.js');
+  } catch {
+    return false;
+  }
 }
 
 function releaseLock(): void {
-  try { fs.unlinkSync(PID_FILE); } catch { /* ignore */ }
+  try {
+    const cur = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
+    if (cur === process.pid) fs.unlinkSync(PID_FILE);
+  } catch { /* ignore */ }
 }
 
 async function main(): Promise<void> {

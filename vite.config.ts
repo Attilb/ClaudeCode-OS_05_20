@@ -17,8 +17,11 @@ export default defineConfig({
     rollupOptions: {
       output: {
         // Single-page app: keep entry chunk tight, code-split routes lazily.
-        manualChunks: {
-          vendor: ['preact', '@preact/signals', 'wouter-preact', 'lucide-preact'],
+        manualChunks(id: string) {
+          const vendorDeps = ['preact', '@preact/signals', 'wouter-preact', 'lucide-preact'];
+          if (vendorDeps.some((dep) => id.includes(`node_modules/${dep}`))) {
+            return 'vendor';
+          }
         },
       },
     },
