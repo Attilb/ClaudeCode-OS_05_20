@@ -7,6 +7,8 @@ import { sidebarOpen, closeSidebar } from '@/lib/sidebar';
 import { Placeholder } from '@/pages/Placeholder';
 import { MissionControl } from '@/pages/MissionControl';
 import { Memories } from '@/pages/Memories';
+import { Scratchpad } from '@/pages/Scratchpad';
+import { MemoryGraph } from '@/pages/MemoryGraph';
 import { HiveMind } from '@/pages/HiveMind';
 import { Agents } from '@/pages/Agents';
 import { Scheduled } from '@/pages/Scheduled';
@@ -51,6 +53,8 @@ export function App() {
           <Route path="/agents/:id/files"><AgentFiles /></Route>
           <Route path="/chat"><Chat /></Route>
           <Route path="/memories"><Memories /></Route>
+          <Route path="/scratchpad"><Scratchpad /></Route>
+          <Route path="/memory-graph"><MemoryGraph /></Route>
           <Route path="/hive"><HiveMind /></Route>
           <Route path="/usage"><Usage /></Route>
           <Route path="/audit"><Audit /></Route>

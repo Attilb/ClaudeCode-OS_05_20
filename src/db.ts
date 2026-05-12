@@ -407,6 +407,76 @@ function createSchema(database: Database.Database): void {
       total_cost  REAL NOT NULL DEFAULT 0,
       created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
     );
+
+    -- Memory V2: Agent scratchpad
+    -- Self-authored opinions, observations, and working hypotheses.
+    -- Distinct from memories (facts) — these are inferences the agent makes
+    -- about the user that the user did not explicitly state.
+    CREATE TABLE IF NOT EXISTS agent_scratchpad (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id        TEXT NOT NULL DEFAULT 'main',
+      chat_id         TEXT NOT NULL,
+      note            TEXT NOT NULL,
+      kind            TEXT NOT NULL DEFAULT 'observation', -- observation | hypothesis | opinion | open_question
+      confidence      REAL NOT NULL DEFAULT 0.5,
+      related_memory_ids TEXT NOT NULL DEFAULT '[]', -- JSON array of memories.id
+      validated       INTEGER NOT NULL DEFAULT 0, -- 0=unconfirmed, 1=user confirmed, -1=user contradicted
+      pinned          INTEGER NOT NULL DEFAULT 0,
+      created_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+      updated_at      INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_scratchpad_agent ON agent_scratchpad(agent_id, chat_id, created_at DESC);
+
+    -- Memory V2: Memory graph (typed relations)
+    -- Nodes = entities, projects, decisions, preferences, people, etc.
+    -- Edges = typed relationships between nodes ("works_on", "contradicts", "caused_by", "part_of").
+    CREATE TABLE IF NOT EXISTS memory_nodes (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id        TEXT NOT NULL DEFAULT 'main',
+      chat_id         TEXT NOT NULL,
+      kind            TEXT NOT NULL, -- person | project | decision | preference | tool | concept | event
+      label           TEXT NOT NULL,
+      summary         TEXT NOT NULL DEFAULT '',
+      attributes      TEXT NOT NULL DEFAULT '{}', -- JSON object
+      importance      REAL NOT NULL DEFAULT 0.5,
+      salience        REAL NOT NULL DEFAULT 1.0,
+      source_memory_ids TEXT NOT NULL DEFAULT '[]', -- JSON array of memories.id
+      created_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+      accessed_at     INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_nodes_agent ON memory_nodes(agent_id, chat_id);
+    CREATE INDEX IF NOT EXISTS idx_nodes_label ON memory_nodes(agent_id, chat_id, label);
+    CREATE INDEX IF NOT EXISTS idx_nodes_kind ON memory_nodes(agent_id, chat_id, kind);
+
+    CREATE TABLE IF NOT EXISTS memory_edges (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id        TEXT NOT NULL DEFAULT 'main',
+      chat_id         TEXT NOT NULL,
+      src_node_id     INTEGER NOT NULL,
+      dst_node_id     INTEGER NOT NULL,
+      relation        TEXT NOT NULL, -- works_on | leads | contradicts | caused_by | part_of | prefers | dislikes | mentions
+      weight          REAL NOT NULL DEFAULT 1.0,
+      source_memory_id INTEGER,
+      created_at      INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+      FOREIGN KEY (src_node_id) REFERENCES memory_nodes(id) ON DELETE CASCADE,
+      FOREIGN KEY (dst_node_id) REFERENCES memory_nodes(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_edges_src ON memory_edges(src_node_id);
+    CREATE INDEX IF NOT EXISTS idx_edges_dst ON memory_edges(dst_node_id);
+    CREATE INDEX IF NOT EXISTS idx_edges_agent_chat ON memory_edges(agent_id, chat_id);
+
+    -- Memory V2: Retrieval diff log (used in shadow mode to compare old vs new retrieval)
+    CREATE TABLE IF NOT EXISTS memory_retrieval_log (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id        TEXT NOT NULL DEFAULT 'main',
+      chat_id         TEXT NOT NULL,
+      query           TEXT NOT NULL,
+      flat_ids        TEXT NOT NULL DEFAULT '[]',
+      graph_ids       TEXT NOT NULL DEFAULT '[]',
+      mode            TEXT NOT NULL DEFAULT 'shadow', -- shadow | live
+      created_at      INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_retrieval_log_agent ON memory_retrieval_log(agent_id, chat_id, created_at DESC);
   `);
 }
 

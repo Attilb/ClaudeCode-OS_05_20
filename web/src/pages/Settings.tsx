@@ -1,10 +1,10 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { Check, Pipette, RotateCcw } from 'lucide-preact';
 import { PageHeader } from '@/components/PageHeader';
 import { PageState } from '@/components/PageState';
 import { Toggle } from '@/components/Toggle';
 import { useFetch } from '@/lib/useFetch';
-import { apiPost } from '@/lib/api';
+import { apiGet, apiPatch, apiPost } from '@/lib/api';
 import { pushToast } from '@/lib/toasts';
 import {
   theme, themeMeta, setTheme, type ThemeName,
@@ -144,6 +144,21 @@ export function Settings() {
                 );
               })}
             </div>
+          </Section>
+
+          <Section
+            title="Memory V2"
+            subtitle="The graph-based memory layer + agent scratchpad. Hot-swappable: changes take effect on the next message, no restart needed."
+          >
+            <Card>
+              <Row label="Agent scratchpad" hint="Agent's own observations / hypotheses / opinions about you, injected alongside memories.">
+                <ScratchpadToggle />
+              </Row>
+              <Divider />
+              <Row label="Graph retrieval mode" hint="off = legacy only · shadow = run both, log diff · live = inject graph context into prompt.">
+                <GraphModePicker />
+              </Row>
+            </Card>
           </Section>
 
           <Section title="Read-only" subtitle="Settings that need an .env edit + restart to change.">
@@ -447,6 +462,103 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
 
 function Divider() {
   return <div class="border-t border-[var(--color-border)] my-1" />;
+}
+
+// ── Memory V2 toggles ─────────────────────────────────────────────────
+
+function ScratchpadToggle() {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    apiGet<Record<string, string>>('/api/dashboard/settings')
+      .then((s) => {
+        const v = s['memory_scratchpad_enabled'];
+        setOn(v === undefined ? true : v === 'on');
+      })
+      .catch(() => setOn(true));
+  }, []);
+
+  async function toggle() {
+    if (on === null) return;
+    const next = !on;
+    setBusy(true);
+    try {
+      await apiPatch('/api/dashboard/settings', {
+        key: 'memory_scratchpad_enabled',
+        value: next ? 'on' : 'off',
+      });
+      setOn(next);
+      pushToast({ tone: 'success', title: 'Scratchpad ' + (next ? 'enabled' : 'disabled') });
+    } catch (err: any) {
+      pushToast({ tone: 'error', title: 'Toggle failed', description: err?.message || String(err) });
+    } finally { setBusy(false); }
+  }
+
+  if (on === null) return <span class="text-[11px] text-[var(--color-text-muted)]">Loading…</span>;
+  return <Toggle on={on} onChange={toggle} disabled={busy} ariaLabel="Agent scratchpad" />;
+}
+
+const GRAPH_MODES: { v: 'off' | 'shadow' | 'live'; label: string; hint: string }[] = [
+  { v: 'off',    label: 'Off',    hint: 'Legacy flat retrieval only' },
+  { v: 'shadow', label: 'Shadow', hint: 'Run graph + flat, log diff, only inject flat' },
+  { v: 'live',   label: 'Live',   hint: 'Inject graph context into the prompt' },
+];
+
+function GraphModePicker() {
+  const [current, setCurrent] = useState<'off' | 'shadow' | 'live' | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    apiGet<Record<string, string>>('/api/dashboard/settings')
+      .then((s) => {
+        const v = s['memory_graph_mode'];
+        if (v === 'live' || v === 'shadow' || v === 'off') setCurrent(v);
+        else setCurrent('shadow');
+      })
+      .catch(() => setCurrent('shadow'));
+  }, []);
+
+  async function pick(next: 'off' | 'shadow' | 'live') {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await apiPatch('/api/dashboard/settings', { key: 'memory_graph_mode', value: next });
+      setCurrent(next);
+      pushToast({ tone: 'success', title: 'Graph mode: ' + next });
+    } catch (err: any) {
+      pushToast({ tone: 'error', title: 'Switch failed', description: err?.message || String(err) });
+    } finally { setBusy(false); }
+  }
+
+  if (current === null) return <span class="text-[11px] text-[var(--color-text-muted)]">Loading…</span>;
+
+  return (
+    <div class="flex items-center gap-1.5">
+      {GRAPH_MODES.map((m) => {
+        const active = current === m.v;
+        return (
+          <button
+            key={m.v}
+            type="button"
+            disabled={busy}
+            onClick={() => pick(m.v)}
+            title={m.hint}
+            class={[
+              'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12.5px] border transition-colors',
+              active
+                ? 'bg-[var(--color-accent-soft)] border-[var(--color-accent)] text-[var(--color-text)]'
+                : 'bg-[var(--color-card)] border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)]',
+              busy ? 'opacity-50' : '',
+            ].join(' ')}
+          >
+            {m.label}
+            {active && <Check size={12} class="text-[var(--color-accent)]" />}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 function ReadOnlyRow({ label, value }: { label: string; value: string }) {

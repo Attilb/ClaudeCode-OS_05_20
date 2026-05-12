@@ -23,6 +23,8 @@ import { generateContent, parseJsonResponse } from './gemini.js';
 import { logger } from './logger.js';
 import { ingestConversationTurn } from './memory-ingest.js';
 import { buildObsidianContext } from './obsidian.js';
+import { buildScratchpadBlock } from './scratchpad.js';
+import { buildGraphContext, isGraphMode, logRetrievalDiff } from './memory-graph.js';
 
 /**
  * Build a structured memory context string to prepend to the user's message.
@@ -233,6 +235,29 @@ export async function buildMemoryContext(
 
   const obsidianBlock = buildObsidianContext(agentObsidianConfig);
   if (obsidianBlock) parts.push(obsidianBlock);
+
+  // Memory V2 Layer A: agent scratchpad (own observations)
+  const scratchpad = buildScratchpadBlock(agentId, chatId, 8);
+  if (scratchpad) parts.unshift(scratchpad);
+
+  // Memory V2 Layer B: graph retrieval (shadow or live)
+  try {
+    const graphMode = isGraphMode();
+    if (graphMode !== 'off') {
+      const graphResult = await buildGraphContext(agentId, chatId, userMessage, 10);
+      if (graphMode === 'live' && graphResult.contextText) {
+        parts.unshift(graphResult.contextText);
+        // Note: graph-surfaced memory ids are tracked but not added to `seen`
+        // because graph runs in parallel with flat retrieval, not as a replacement.
+      }
+      // In shadow mode, log the diff so we can compare ranking quality.
+      if (graphMode === 'shadow') {
+        logRetrievalDiff(agentId, chatId, userMessage, [...seen], graphResult.surfacedMemoryIds);
+      }
+    }
+  } catch (err) {
+    logger.warn(`[memory-graph] retrieval failed (non-fatal): ${(err as Error).message}`);
+  }
 
   return { contextText: parts.join('\n\n'), surfacedMemoryIds: [...seen], surfacedMemorySummaries: summaryMap };
 }

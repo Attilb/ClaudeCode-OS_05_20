@@ -92,6 +92,21 @@ import {
 } from './agent-create.js';
 import { getMainModelOverride, processMessageFromDashboard } from './bot.js';
 import { getDashboardHtml } from './dashboard-html.js';
+import {
+  addScratchpadNote,
+  countScratchpadNotes,
+  deleteScratchpadNote,
+  isScratchpadEnabled,
+  listScratchpadNotes,
+  updateScratchpadNote,
+} from './scratchpad.js';
+import {
+  countGraph,
+  getRetrievalLog,
+  isGraphMode,
+  listEdges,
+  listNodes,
+} from './memory-graph.js';
 import { getWarRoomHtml } from './warroom-html.js';
 import { getWarRoomPickerHtml } from './warroom-text-picker-html.js';
 import { getWarRoomTextHtml } from './warroom-text-html.js';
@@ -1782,6 +1797,73 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     return c.json(result);
   });
 
+  // ── Memory V2: Scratchpad ─────────────────────────────────────────
+  app.get('/api/scratchpad', (c) => {
+    const chatId = c.req.query('chatId') || ALLOWED_CHAT_ID || '';
+    const agentId = c.req.query('agentId') || 'main';
+    const limit = parseInt(c.req.query('limit') || '100', 10);
+    const notes = listScratchpadNotes(agentId, chatId, { limit, pinnedFirst: true });
+    const total = countScratchpadNotes(agentId, chatId);
+    return c.json({ notes, total, enabled: isScratchpadEnabled() });
+  });
+
+  app.post('/api/scratchpad', async (c) => {
+    const body = await c.req.json().catch(() => null) as any;
+    if (!body?.note || typeof body.note !== 'string') {
+      return c.json({ error: 'expected { note: string, kind?, confidence?, agentId?, chatId? }' }, 400);
+    }
+    const id = addScratchpadNote({
+      agent_id: body.agentId || 'main',
+      chat_id: body.chatId || ALLOWED_CHAT_ID || '',
+      note: body.note.slice(0, 500),
+      kind: body.kind || 'observation',
+      confidence: typeof body.confidence === 'number' ? body.confidence : 0.5,
+      related_memory_ids: Array.isArray(body.related_memory_ids) ? body.related_memory_ids : [],
+    });
+    insertAuditLog(body.agentId || 'main', body.chatId || '', 'scratchpad_add', `id=${id}`, false);
+    return c.json({ ok: true, id });
+  });
+
+  app.patch('/api/scratchpad/:id', async (c) => {
+    const id = parseInt(c.req.param('id'), 10);
+    if (!Number.isFinite(id)) return c.json({ error: 'invalid id' }, 400);
+    const body = await c.req.json().catch(() => null) as any;
+    if (!body) return c.json({ error: 'expected JSON body' }, 400);
+    updateScratchpadNote(id, {
+      note: typeof body.note === 'string' ? body.note.slice(0, 500) : undefined,
+      kind: body.kind,
+      confidence: typeof body.confidence === 'number' ? body.confidence : undefined,
+      pinned: typeof body.pinned === 'number' ? body.pinned : undefined,
+      validated: typeof body.validated === 'number' ? body.validated : undefined,
+    });
+    return c.json({ ok: true });
+  });
+
+  app.delete('/api/scratchpad/:id', (c) => {
+    const id = parseInt(c.req.param('id'), 10);
+    if (!Number.isFinite(id)) return c.json({ error: 'invalid id' }, 400);
+    deleteScratchpadNote(id);
+    insertAuditLog('main', '', 'scratchpad_delete', `id=${id}`, false);
+    return c.json({ ok: true });
+  });
+
+  // ── Memory V2: Graph ──────────────────────────────────────────────
+  app.get('/api/memory-graph', (c) => {
+    const chatId = c.req.query('chatId') || ALLOWED_CHAT_ID || '';
+    const agentId = c.req.query('agentId') || 'main';
+    const nodes = listNodes(agentId, chatId, 500);
+    const edges = listEdges(agentId, chatId, 1000);
+    const counts = countGraph(agentId, chatId);
+    return c.json({ nodes, edges, counts, mode: isGraphMode() });
+  });
+
+  app.get('/api/memory-graph/retrieval-log', (c) => {
+    const chatId = c.req.query('chatId') || ALLOWED_CHAT_ID || '';
+    const agentId = c.req.query('agentId') || 'main';
+    const limit = parseInt(c.req.query('limit') || '50', 10);
+    return c.json({ entries: getRetrievalLog(agentId, chatId, limit) });
+  });
+
   // System health
   app.get('/api/health', (c) => {
     const chatId = c.req.query('chatId') || ALLOWED_CHAT_ID || '';
@@ -2730,6 +2812,9 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     // their order, and the cap. Read by pickSlashRoster() in
     // src/warroom-text-orchestrator.ts. UI: web/src/pages/StandupConfig.tsx.
     'standup_config',
+    // Memory V2 feature flags
+    'memory_scratchpad_enabled', // 'on' | 'off'
+    'memory_graph_mode',         // 'off' | 'shadow' | 'live'
   ]);
   const SETTING_VALUE_MAX_BYTES = 4 * 1024;
 

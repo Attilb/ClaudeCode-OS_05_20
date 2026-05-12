@@ -3,6 +3,7 @@ import {
   Brain, Network, Activity, ShieldCheck,
   Swords,
   Settings,
+  StickyNote, Workflow,
 } from 'lucide-preact';
 import type { ComponentChildren } from 'preact';
 
@@ -26,6 +27,8 @@ export const ROUTES: RouteDef[] = [
   { path: '/chat',       label: 'Chat',            section: 'workspace',    icon: MessageSquare, shortcut: 'g c' },
 
   { path: '/memories',   label: 'Memories',        section: 'intelligence', icon: Brain,         shortcut: 'g e' },
+  { path: '/scratchpad', label: 'Scratchpad',      section: 'intelligence', icon: StickyNote,    shortcut: 'g p' },
+  { path: '/memory-graph', label: 'Memory Graph',  section: 'intelligence', icon: Workflow,      shortcut: 'g g' },
   { path: '/hive',       label: 'Hive Mind',       section: 'intelligence', icon: Network,       shortcut: 'g h' },
   { path: '/usage',      label: 'Usage',           section: 'intelligence', icon: Activity,      shortcut: 'g u' },
   { path: '/audit',      label: 'Audit',           section: 'intelligence', icon: ShieldCheck                   },

@@ -5,6 +5,8 @@ import { getMemoriesWithEmbeddings, saveStructuredMemoryAtomic } from './db.js';
 import { logger } from './logger.js';
 import { readEnvFile } from './env.js';
 import { getScrubbedSdkEnv } from './security.js';
+import { addScratchpadNote, isScratchpadEnabled } from './scratchpad.js';
+import { extractGraphFromTurn, isGraphMode } from './memory-graph.js';
 
 // Callback for notifying when a high-importance memory is created.
 // Set by bot.ts to send a Telegram notification.
@@ -252,6 +254,24 @@ export async function ingestConversationTurn(
       { chatId, importance, memoryId, topics: result.topics, summary: result.summary.slice(0, 80) },
       'Memory ingested',
     );
+
+    // Memory V2: fire-and-forget graph extraction (gated by mode flag).
+    // Runs after the synchronous memory save so the user is never blocked.
+    if (isGraphMode() !== 'off') {
+      const turnText = `User: ${userMessage}\n\nAssistant: ${assistantResponse}`;
+      extractGraphFromTurn(agentId, chatId, turnText, memoryId).catch((err) =>
+        logger.warn(`[memory-graph] extract failed: ${err?.message ?? err}`),
+      );
+    }
+
+    // Memory V2: scratchpad auto-extraction. Asks the model what it
+    // INFERRED about the user that they did not explicitly say, then
+    // stores those as low-confidence observations.
+    if (isScratchpadEnabled()) {
+      extractScratchpadFromTurn(agentId, chatId, userMessage, assistantResponse, memoryId).catch((err) =>
+        logger.warn(`[scratchpad] auto-extraction failed: ${err?.message ?? err}`),
+      );
+    }
     return true;
   } catch (err) {
     // Gemini failure should never block the bot.
@@ -275,4 +295,91 @@ export async function ingestConversationTurn(
     logger.error({ err }, 'Memory ingestion failed (Gemini)');
     return false;
   }
+}
+
+// ── Scratchpad auto-extraction ──────────────────────────────────────
+// Reads the latest turn and asks the model what it INFERRED about the
+// user that the user did not explicitly say (observations / hypotheses /
+// open questions). Stores those as low-confidence notes. Pinned and
+// user-validated notes are never decayed.
+const SCRATCHPAD_PROMPT = `You are an introspective memory layer for an AI assistant.
+
+Read the most recent conversation turn below. Identify implicit things that
+were NOT said explicitly by the user, but that you (the assistant) noticed
+or formed an opinion about. Examples:
+  - Communication patterns the user shows
+  - Decisions they made that they didn't announce
+  - Topics that keep recurring across turns
+  - Open questions you should ask later
+  - Hypotheses you have but are not sure about
+
+Do NOT extract things the user said directly — those go to the regular
+memory system. Only extract YOUR observations and inferences.
+
+Return strict JSON (no markdown):
+{
+  "notes": [
+    { "kind": "observation|hypothesis|opinion|open_question",
+      "note": "one sentence in first person, e.g. 'User pushes back when I assume instead of ask.'",
+      "confidence": 0.0 to 1.0 }
+  ]
+}
+
+If you have no meaningful observations, return {"notes":[]}.
+
+Turn:
+User: """{USER_MESSAGE}"""
+Assistant: """{ASSISTANT_RESPONSE}"""`;
+
+async function extractScratchpadFromTurn(
+  agentId: string,
+  chatId: string,
+  userMessage: string,
+  assistantResponse: string,
+  sourceMemoryId: number,
+): Promise<number> {
+  const prompt = SCRATCHPAD_PROMPT
+    .replace('{USER_MESSAGE}', userMessage.slice(0, 1500))
+    .replace('{ASSISTANT_RESPONSE}', assistantResponse.slice(0, 1500));
+  let raw = '';
+  try {
+    raw = await extractViaClaude(prompt, 15_000);
+  } catch (err) {
+    logger.warn(`[scratchpad] extraction call failed: ${(err as Error).message}`);
+    return 0;
+  }
+  if (!raw) return 0;
+  let parsed: { notes?: Array<{ kind?: string; note?: string; confidence?: number }> } = {};
+  try {
+    const trimmed = raw.trim().replace(/^```json\s*/i, '').replace(/```$/, '');
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return 0;
+  }
+  const notes = Array.isArray(parsed.notes) ? parsed.notes : [];
+  let saved = 0;
+  for (const n of notes) {
+    if (!n?.note || typeof n.note !== 'string') continue;
+    const note = n.note.trim();
+    if (note.length < 8) continue;
+    const kind = (['observation', 'hypothesis', 'opinion', 'open_question'].includes(String(n.kind))
+      ? n.kind
+      : 'observation') as 'observation' | 'hypothesis' | 'opinion' | 'open_question';
+    const confidence = typeof n.confidence === 'number' ? Math.max(0, Math.min(1, n.confidence)) : 0.4;
+    try {
+      addScratchpadNote({
+        agent_id: agentId,
+        chat_id: chatId,
+        note: note.slice(0, 500),
+        kind,
+        confidence,
+        related_memory_ids: sourceMemoryId ? [sourceMemoryId] : [],
+      });
+      saved++;
+    } catch (err) {
+      logger.warn(`[scratchpad] save failed: ${(err as Error).message}`);
+    }
+  }
+  if (saved > 0) logger.info(`[scratchpad] saved ${saved} new notes`);
+  return saved;
 }
