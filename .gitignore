@@ -6,6 +6,15 @@ dist/
 
 # Environment — never commit API keys
 .env
+# Env backups — may contain rotated-out secrets
+.env.bak*
+.env.backup*
+
+# Local git worktrees (code-builder uses these for isolated patches)
+.worktrees/
+
+# OpenClaw handoff — contains every production secret in plaintext
+handoff/
 
 # Runtime data — NEVER commit. Contains WhatsApp/Slack messages,
 # session tokens, conversation logs, and database files.

@@ -1,0 +1,5 @@
+[
+  { "pattern": "fire.*(3000|3,000|campaign)", "description": "3000-contact campaign fire" },
+  { "pattern": "fire-pdf-sms", "description": "manual PDF fire" },
+  { "pattern": "sms outreach", "description": "generic outbound" }
+]

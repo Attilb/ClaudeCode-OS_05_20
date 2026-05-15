@@ -17,11 +17,21 @@ import { logger } from './logger.js';
 import { messageQueue } from './message-queue.js';
 import { runAgent } from './agent.js';
 import { formatForTelegram, splitMessage } from './bot.js';
+import { enforceParallelFireBlock } from './parallel-fire-guard.js';
 
 type Sender = (text: string) => Promise<void>;
 
-/** Max time (ms) a scheduled task can run before being killed. */
-const TASK_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
+/**
+ * Max time (ms) a scheduled / mission task can run before being killed.
+ * Default 30 min — comping (Zillow scrape + builder lookup + LI cross-check)
+ * routinely runs 15-25 min for premium / canal-front lots, and the prior
+ * 10-min cap was killing legitimate work mid-stream. Override via env
+ * `TASK_TIMEOUT_MS` for shorter tasks.
+ */
+const TASK_TIMEOUT_MS = parseInt(
+  process.env.TASK_TIMEOUT_MS || '1800000',
+  10,
+);
 
 let sender: Sender;
 
@@ -96,9 +106,10 @@ async function runDueTasks(): Promise<void> {
         clearTimeout(timeout);
 
         if (result.aborted) {
-          updateTaskAfterRun(task.id, nextRun, 'Timed out after 10 minutes', 'timeout');
-          await sender(`⏱ Task timed out after 10m: "${task.prompt.slice(0, 60)}..." — killed.`);
-          logger.warn({ taskId: task.id }, 'Task timed out');
+          const minutes = Math.round(TASK_TIMEOUT_MS / 60000);
+          updateTaskAfterRun(task.id, nextRun, `Timed out after ${minutes} minutes`, 'timeout');
+          await sender(`⏱ Task timed out after ${minutes}m: "${task.prompt.slice(0, 60)}..." — killed.`);
+          logger.warn({ taskId: task.id, timeoutMs: TASK_TIMEOUT_MS }, 'Task timed out');
           return;
         }
 
@@ -146,6 +157,24 @@ async function runDueMissionTasks(): Promise<void> {
   if (runningTaskIds.has(missionKey)) return;
   runningTaskIds.add(missionKey);
 
+  // ── Parallel-fire guard (Layer A — 2026-05-15 incident fix) ───────
+  // Refuse if another in-flight task on this agent matches the same
+  // blocked pattern. Prevents duplicate SMS/campaign blasts at the
+  // harness boundary before the dialer ever sees the dispatch.
+  const blockReason = enforceParallelFireBlock(mission);
+  if (blockReason) {
+    runningTaskIds.delete(missionKey);
+    try {
+      await sender(
+        `Parallel-fire block: refused mission "${mission.title}" -- ` +
+        blockReason,
+      );
+    } catch {
+      // Sender can fail; guard already logged + marked task failed.
+    }
+    return;
+  }
+
   logger.info({ missionId: mission.id, title: mission.title }, 'Running mission task');
 
   const chatId = ALLOWED_CHAT_ID || 'mission';
@@ -175,8 +204,9 @@ async function runDueMissionTasks(): Promise<void> {
           // Status is already 'cancelled' from the dashboard write — leave it.
           logger.info({ missionId: mission.id }, 'Mission task cancelled by user');
         } else {
-          completeMissionTask(mission.id, null, 'failed', 'Timed out after 10 minutes');
-          logger.warn({ missionId: mission.id }, 'Mission task timed out');
+          const minutes = Math.round(TASK_TIMEOUT_MS / 60000);
+          completeMissionTask(mission.id, null, 'failed', `Timed out after ${minutes} minutes`);
+          logger.warn({ missionId: mission.id, timeoutMs: TASK_TIMEOUT_MS }, 'Mission task timed out');
           try {
             await sender('Mission task timed out: "' + mission.title + '"');
           } catch (sendErr) {
