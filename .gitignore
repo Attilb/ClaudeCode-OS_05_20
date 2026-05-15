@@ -18,8 +18,14 @@ handoff/
 
 # Runtime data — NEVER commit. Contains WhatsApp/Slack messages,
 # session tokens, conversation logs, and database files.
-store/
+# `store/*` (not `store/`) so we can selectively re-include exceptions below.
+store/*
 workspace/
+
+# Exception: incident analysis docs (markdown only — keep PII-bearing
+# JSON contact lists OUT of git history).
+!store/incidents/
+!store/incidents/**/*.md
 *.db
 *.db-wal
 *.db-shm
