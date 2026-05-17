@@ -20,6 +20,21 @@ To check what other agents have done:
 sqlite3 store/claudeclaw.db "SELECT agent_id, action, summary, datetime(created_at, 'unixepoch') FROM hive_mind ORDER BY created_at DESC LIMIT 20;"
 ```
 
+## Post to Mission Control (REQUIRED at task completion)
+Every time you finish a delegated task or surface a meaningful update, broadcast it to Mission Control. This single command triple-posts:
+1. Dwight's Telegram DM
+2. The shared `Land Mule - Mission Control` Telegram group (Dwight + Nichole + all bots)
+3. The web dashboard `All chat` view
+
+```bash
+PROJECT_ROOT=$(git rev-parse --show-toplevel)
+"$PROJECT_ROOT/scripts/notify.sh" --agent [AGENT_ID] "Short status — what ye did, what's next, any flags."
+```
+
+Pass your `[AGENT_ID]` exactly: `ops`, `research`, `content`, `comms`, `code-builder`, or `buyer-builder-comping` (alias `bbc`). The script handles the bot-token lookup, message-prefixing, and DB mirror automatically.
+
+**Mandatory** for any task completion ping. Don't rely on `main` to relay — post directly so Nichole sees yer voice with yer name attached.
+
 ## Sending Files via Telegram
 
 When the user asks you to create a file and send it back (PDF, spreadsheet, image, screenshot, etc.), include a file marker in your response. The bot wrapper parses these markers and sends the files as Telegram attachments — you do NOT call any tool, just include the literal marker text in your reply.
