@@ -29,7 +29,7 @@ export function setTelegramConnected(v: boolean): void {
 // ── Chat event bus (SSE broadcasting) ────────────────────────────────
 
 export interface ChatEvent {
-  type: 'user_message' | 'assistant_message' | 'assistant_photo' | 'processing' | 'progress' | 'error' | 'hive_mind';
+  type: 'user_message' | 'user_photo' | 'assistant_message' | 'assistant_photo' | 'processing' | 'progress' | 'error' | 'hive_mind' | 'peer_message';
   chatId: string;
   agentId?: string;
   content?: string;
@@ -41,6 +41,12 @@ export interface ChatEvent {
   // SPA renders this as an <img> bubble.
   url?: string;
   caption?: string;
+  // Peer-message payload — direct human-to-human DM, no agent in the loop.
+  // The frontend filters by peerFromId / peerToId vs the viewer's identity.
+  peerFromId?: string;
+  peerFromName?: string;
+  peerToId?: string;
+  peerId?: number;
   timestamp: number;
 }
 

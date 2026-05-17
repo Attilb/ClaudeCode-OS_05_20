@@ -26,6 +26,8 @@ workspace/
 # JSON contact lists OUT of git history).
 !store/incidents/
 !store/incidents/**/*.md
+# Explicit PII guard — never accidentally stage contact-list JSON
+store/incidents/**/*.json
 *.db
 *.db-wal
 *.db-shm

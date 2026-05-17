@@ -1,4 +1,4 @@
-import { Route, Switch, Redirect } from 'wouter-preact';
+import { Route, Switch, Redirect, useLocation } from 'wouter-preact';
 import { Menu } from 'lucide-preact';
 import { Sidebar } from '@/components/Sidebar';
 import { CommandPalette } from '@/components/CommandPalette';
@@ -17,9 +17,17 @@ import { Voices } from '@/pages/Voices';
 import { Chat } from '@/pages/Chat';
 import { WarRoom } from '@/pages/WarRoom';
 import { AgentFiles } from '@/pages/AgentFiles';
+import { Login } from '@/pages/Login';
+import { ChangePassword } from '@/pages/ChangePassword';
 import { DEFAULT_ROUTE } from '@/lib/routes';
 
 export function App() {
+  const [location] = useLocation();
+  // Login / change-password get the bare full-page treatment — no sidebar
+  // or command palette. Everything else gets the standard app shell.
+  if (location === '/login') return <Login />;
+  if (location === '/change-password') return <ChangePassword />;
+
   const open = sidebarOpen.value;
   return (
     <div class="flex h-screen h-[100dvh] bg-[var(--color-bg)] text-[var(--color-text)]">

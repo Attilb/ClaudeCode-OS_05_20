@@ -3,7 +3,7 @@ import path from 'path';
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
-import { AGENT_MAX_TURNS, PROJECT_ROOT, agentCwd } from './config.js';
+import { AGENT_MAX_TURNS, PROJECT_ROOT, agentCwd, agentAllowedTools, agentDisallowedTools } from './config.js';
 import { readEnvFile } from './env.js';
 import { classifyError, AgentError } from './errors.js';
 import { logger } from './logger.js';
@@ -241,6 +241,14 @@ export async function runAgent(
         // Skip all permission prompts — this is a trusted personal bot on your own machine
         permissionMode: 'bypassPermissions',
         allowDangerouslySkipPermissions: true,
+
+        // Phase 3 Layer 1 — tool scoping. Set in agent.yaml as allowed_tools /
+        // disallowed_tools. When set, the SDK literally won't expose those tools
+        // to the agent — prevents Lucia-drift class incidents where a sub-agent
+        // bypasses scoped sources (e.g. uses WebSearch + Perplexity for comps
+        // instead of Land Insights via Browser-Harness).
+        ...(agentAllowedTools ? { allowedTools: agentAllowedTools } : {}),
+        ...(agentDisallowedTools ? { disallowedTools: agentDisallowedTools } : {}),
 
         // Cap agentic turns to prevent runaway tool-use loops (e.g. retrying
         // stale cookies 40+ times). Configurable via AGENT_MAX_TURNS in .env.

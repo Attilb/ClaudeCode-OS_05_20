@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  War Room voice server (Pipecat + Gemini Live).
+  Listens on port 7860. Required by the dashboard's War Room tab for
+  voice meetings. Survives reboot, auto-restarts on crash.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.dranos.warroom</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PROJECT_DIR__/warroom/.venv/bin/python</string>
+    <string>__PROJECT_DIR__/warroom/server.py</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__PROJECT_DIR__/warroom</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>__HOME__</string>
+    <key>PROJECT_ROOT</key>
+    <string>__PROJECT_DIR__</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>__PROJECT_DIR__/logs/warroom.log</string>
+  <key>StandardErrorPath</key>
+  <string>__PROJECT_DIR__/logs/warroom.log</string>
+</dict>
+</plist>

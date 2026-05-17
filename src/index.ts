@@ -44,6 +44,9 @@ if (AGENT_ID !== 'main') {
     obsidian: agentConfig.obsidian,
     systemPrompt,
     mcpServers: agentConfig.mcpServers,
+    allowedTools: agentConfig.allowedTools,
+    disallowedTools: agentConfig.disallowedTools,
+    validationClassifier: agentConfig.validationClassifier,
   });
   logger.info({ agentId: AGENT_ID, name: agentConfig.name }, 'Running as agent');
 } else {

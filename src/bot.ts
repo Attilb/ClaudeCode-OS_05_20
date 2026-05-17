@@ -29,8 +29,11 @@ import {
   DAILY_COST_BUDGET,
   HOURLY_TOKEN_BUDGET,
   PROJECT_ROOT,
+  agentValidationClassifier,
 } from './config.js';
-import { clearSession, getRecentConversation, getRecentMemories, getRecentTaskOutputs, getSession, getSessionConversation, logToHiveMind, pinMemory, unpinMemory, setSession, lookupWaChatId, saveWaMessageMap, saveTokenUsage, saveCompactionEvent, getCompactionCount } from './db.js';
+import { validateAgentReply } from './classifier.js';
+import { clearSession, createMissionTask, getRecentConversation, getRecentHighImportanceMemories, getRecentMemories, getRecentTaskOutputs, getSession, getSessionConversation, getHiveMindEntries, logToHiveMind, pinMemory, unpinMemory, setSession, lookupWaChatId, saveWaMessageMap, saveTokenUsage, saveCompactionEvent, getCompactionCount } from './db.js';
+import { randomBytes } from 'crypto';
 import { logger } from './logger.js';
 import { downloadMedia, buildPhotoMessage, buildDocumentMessage, buildVideoMessage } from './media.js';
 import { buildMemoryContext, evaluateMemoryRelevance, saveConversationTurn, shouldNudgeMemory, MEMORY_NUDGE_TEXT } from './memory.js';
@@ -693,28 +696,112 @@ async function handleMessage(ctx: Context, message: string, forceVoiceReply = fa
       }
     }
 
+    // Phase 3 Enforcement Layers 2 + 4 — classifier hook + auto-retry.
+    //
+    // Layer 2: validate the agent's reply against per-agent rules in
+    // agents/<id>/validation-prompt.md via Gemini Flash.
+    //
+    // Layer 4: on validation failure, retry the agent ONCE with a stricter
+    // prompt that includes the violations. Use the retry response if it
+    // validates; otherwise fall back to the flagged original (Layer 2 behaviour).
+    //
+    // Fail-open if Gemini is unavailable so a classifier outage doesn't block.
+    // Note on file markers: file attachments are sent BEFORE this validation block
+    // (line ~680). On Layer 4 retry success, only the TEXT is replaced — original
+    // attachments are already on their way. Acceptable trade-off for now: refactoring
+    // to defer file sends post-validation is a follow-up. The retry's own file markers
+    // would just appear as raw text in the response if present.
+    let validatedResponseText = responseText;
+    if (agentValidationClassifier && responseText) {
+      try {
+        const v = await validateAgentReply(AGENT_ID, message, responseText);
+        if (!v.valid && !v.skipped) {
+          // Layer 4: auto-retry once with stricter guidance.
+          let retrySucceeded = false;
+          try {
+            const retryMsg = `${message}\n\n[SYSTEM_VALIDATION_RETRY] Your previous reply violated these rules and was rejected before delivery:\n${v.reasons.map((r) => `  • ${r}`).join('\n')}\n\nReply again, this time strictly compliant. The user has not seen the prior reply.`;
+            const retryResult = await runAgentWithRetry(
+              retryMsg,
+              result.newSessionId ?? sessionId,
+              () => void sendTyping(ctx.api, chatId),
+              onProgress,
+              effectiveModel,
+              abortCtrl,
+              undefined,  // no streaming on retry — keep it simple
+              () => {},
+              MODEL_FALLBACK_CHAIN.length > 0 ? MODEL_FALLBACK_CHAIN : undefined,
+              agentMcpAllowlist,
+            );
+            if (!retryResult.aborted && retryResult.text) {
+              const retryRaw = retryResult.text.trim();
+              const { text: retryText, files: retryFiles } = extractFileMarkers(retryRaw);
+              const retryV = await validateAgentReply(AGENT_ID, message, retryText);
+              if (retryV.valid) {
+                validatedResponseText = retryText;
+                // retryFiles intentionally unused — see file-markers note above.
+                void retryFiles;
+                retrySucceeded = true;
+                if (retryResult.newSessionId) {
+                  setSession(chatIdStr, retryResult.newSessionId, AGENT_ID);
+                }
+                try {
+                  logToHiveMind(
+                    AGENT_ID,
+                    chatIdStr,
+                    'validation_retry_succeeded',
+                    `Layer 4 retry produced valid reply after first attempt violated: ${v.reasons.slice(0, 3).join('; ').slice(0, 240)}`,
+                  );
+                } catch { /* best-effort */ }
+              }
+            }
+          } catch (retryErr) {
+            logger.warn({ err: retryErr }, 'Layer 4 retry threw — falling back to flagged original');
+          }
+
+          if (!retrySucceeded) {
+            // Original Layer 2 behavior: prefix with ⚠️ + log.
+            const flag = `⚠️ Validation flag — reply violated rules` +
+              ` (retry also failed):\n` +
+              v.reasons.map((r) => `• ${r}`).join('\n') +
+              `\n(Reply still shown below for review.)\n\n———\n\n`;
+            validatedResponseText = flag + responseText;
+            try {
+              logToHiveMind(
+                AGENT_ID,
+                chatIdStr,
+                'validation_failed',
+                `Layer 2+4 both flagged: ${v.reasons.slice(0, 3).join('; ').slice(0, 280)}`,
+              );
+            } catch { /* best-effort */ }
+          }
+        }
+      } catch (classifierErr) {
+        logger.warn({ err: classifierErr }, 'Classifier threw — failing open, sending unvalidated reply');
+      }
+    }
+
     // Voice response: send audio if user sent a voice note (forceVoiceReply)
     // OR if they've toggled /voice on for text messages.
     const caps = voiceCapabilities();
     const shouldSpeakBack = caps.tts && (forceVoiceReply || voiceEnabledChats.has(chatIdStr));
 
     // Send text response (if there's any left after stripping markers)
-    const textWithFooter = responseText ? responseText + costFooter : '';
+    const textWithFooter = validatedResponseText ? validatedResponseText + costFooter : '';
     if (textWithFooter) {
+      // Voice-mode behavior: send TEXT first (so Dwight can read drafts /
+      // verify numbers visually) then the AUDIO right after. Per Dwight's
+      // request 2026-05-10 — divergence from upstream which sends only audio
+      // when voice is on. The audio synthesizes the validated reply WITHOUT
+      // the cost footer (that's a chat-only piece of metadata).
+      for (const part of splitMessage(formatForTelegram(textWithFooter))) {
+        await ctx.reply(part, { parse_mode: 'HTML' });
+      }
       if (shouldSpeakBack) {
         try {
-          // Don't speak the cost footer, just the actual response
-          const audioBuffer = await synthesizeSpeech(responseText);
+          const audioBuffer = await synthesizeSpeech(validatedResponseText);
           await ctx.replyWithVoice(new InputFile(audioBuffer, 'response.ogg'));
         } catch (ttsErr) {
-          logger.error({ err: ttsErr }, 'TTS failed, falling back to text');
-          for (const part of splitMessage(formatForTelegram(textWithFooter))) {
-            await ctx.reply(part, { parse_mode: 'HTML' });
-          }
-        }
-      } else {
-        for (const part of splitMessage(formatForTelegram(textWithFooter))) {
-          await ctx.reply(part, { parse_mode: 'HTML' });
+          logger.error({ err: ttsErr }, 'TTS failed (text already sent above)');
         }
       }
     }
@@ -846,12 +933,11 @@ export function createBot(): Bot {
 
   const bot = new Bot(token);
 
-  // Reject group chats. ClaudeClaw only works in private (1-on-1) chats.
-  // This prevents message leakage if the bot is added to a group.
+  // Silently ignore non-private (group/supergroup/channel) chats.
+  // Do NOT reply — just drop the update and move on.
   bot.use(async (ctx, next) => {
     if (ctx.chat && ctx.chat.type !== 'private') {
-      logger.warn({ chatId: ctx.chat.id, type: ctx.chat.type }, 'Rejected non-private chat');
-      await ctx.reply('This bot only works in private chats.').catch(() => {});
+      logger.debug({ chatId: ctx.chat.id, type: ctx.chat.type }, 'Ignored non-private chat');
       return;
     }
     await next();
@@ -882,6 +968,9 @@ export function createBot(): Bot {
     { command: 'dashboard', description: 'Open web dashboard' },
     { command: 'stop', description: 'Stop current processing' },
     { command: 'agents', description: 'List available agents' },
+    { command: 'standup', description: 'Daily digest — last 24h activity by agent' },
+    { command: 'discuss', description: 'Convene multi-agent council on a topic' },
+    { command: 'insights', description: 'Gemini surfaces preferences, patterns, frictions from memory' },
     { command: 'delegate', description: 'Delegate task to agent' },
     { command: 'lock', description: 'Lock session (requires PIN to unlock)' },
     { command: 'status', description: 'Show security status' },
@@ -1228,6 +1317,277 @@ export function createBot(): Bot {
       { parse_mode: 'HTML' },
     );
   });
+
+  // /discuss <topic> — multi-agent council. Per v1.3 flowchart War Room.
+  // Delegates the topic to all live sub-agents via mission-cli. Each replies
+  // independently from their role's lens. User receives a "council convened"
+  // confirmation immediately, then individual agent replies as they finish.
+  bot.command('discuss', async (ctx) => {
+    if (!isAuthorised(ctx.chat!.id)) return;
+    const topic = (ctx.match || '').trim();
+    if (!topic) {
+      await ctx.reply(
+        '<b>Usage:</b> <code>/discuss &lt;topic&gt;</code>\n\n' +
+        'Convenes the council. Every live sub-agent gets the topic and replies from their role\'s lens. ' +
+        'Replies arrive as separate notifications as each agent finishes (typically 30-120s).',
+        { parse_mode: 'HTML' },
+      );
+      return;
+    }
+
+    const chatIdStr = ctx.chat!.id.toString();
+    // Build the council: all configured sub-agents, excluding main + the
+    // current agent (if running as a sub-agent — though /discuss is mostly
+    // useful from main's chat).
+    const allAgents = getAvailableAgents();
+    const council = allAgents.filter((a) => a.id !== 'main' && a.id !== AGENT_ID);
+    if (council.length === 0) {
+      await ctx.reply('No sub-agents configured. Add agent definitions under <code>agents/</code> first.', { parse_mode: 'HTML' });
+      return;
+    }
+
+    const taskIds: string[] = [];
+    for (const agent of council) {
+      try {
+        const id = randomBytes(4).toString('hex');
+        const title = `Council: ${topic.slice(0, 50)}`;
+        const prompt =
+          `[COUNCIL DISCUSSION — Dwight asked the council, your perspective requested]\n\n` +
+          `Topic: "${topic}"\n\n` +
+          `Reply from your role's lens (${agent.description || agent.id}). Be concise: 3-5 sentences. ` +
+          `This is YOUR slice — other agents are weighing in independently. Don't try to give the final answer; give the take only your role can give. Their replies land separately in main's chat.`;
+        createMissionTask(id, title, prompt, agent.id, 'discuss-cmd', 5);
+        taskIds.push(id);
+      } catch (err) {
+        logger.warn({ err, agent: agent.id }, '/discuss failed to create mission task');
+      }
+    }
+
+    if (taskIds.length === 0) {
+      await ctx.reply('Failed to convene any agents. Check logs.');
+      return;
+    }
+
+    // Log to hive_mind so /standup picks up the meta-event.
+    try {
+      logToHiveMind(
+        AGENT_ID,
+        chatIdStr,
+        'discuss_convened',
+        `Council on "${topic.slice(0, 200)}" — delegated to ${council.length} agents (${council.map((a) => a.id).join(', ')})`,
+      );
+    } catch { /* best-effort */ }
+
+    const lines = council.map((a, i) =>
+      `  • <code>${a.id}</code> — ${escapeHtml((a.description || '').slice(0, 80))}` +
+      (taskIds[i] ? ` <i>[${taskIds[i].slice(0, 6)}]</i>` : ''),
+    ).join('\n');
+    await ctx.reply(
+      `🏛️ <b>Council convened</b>\n\n` +
+      `<b>Topic:</b> <i>${escapeHtml(topic.slice(0, 250))}</i>\n\n` +
+      `<b>Delegated to ${council.length} agent${council.length === 1 ? '' : 's'}:</b>\n${lines}\n\n` +
+      `<i>Each will reply individually as they finish (typically 30-120s). Watch for separate notifications. ` +
+      `Run <code>/standup</code> after for a synthesized digest.</i>`,
+      { parse_mode: 'HTML' },
+    );
+  });
+
+  // /insights — Gemini scans accumulated memory + hive_mind activity and surfaces
+  // patterns/preferences/recurring asks. Per v1.3 flowchart War Room:
+  // "Gemini scans memory · surfaces yer preferences · feedback loop".
+  bot.command('insights', async (ctx) => {
+    if (!isAuthorised(ctx.chat!.id)) return;
+    const chatIdStr = ctx.chat!.id.toString();
+
+    // Gather data sources.
+    const topMemories = getRecentHighImportanceMemories(chatIdStr, 30);
+    const cutoff = Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60;
+    const recentActivity = getHiveMindEntries(80).filter((e) => e.created_at >= cutoff);
+
+    if (topMemories.length === 0 && recentActivity.length === 0) {
+      await ctx.reply(
+        '<b>No data to surface insights from yet.</b>\n\n' +
+        'Insights come from accumulated memories + last 7 days of agent activity. ' +
+        'Use the system more (or wait for memory consolidation to run) and try again.',
+        { parse_mode: 'HTML' },
+      );
+      return;
+    }
+
+    // Build the analysis prompt for Gemini Flash.
+    const memorySnippets = topMemories
+      .slice(0, 25)
+      .map((m, i) => {
+        const topics = (() => { try { return JSON.parse(m.topics).join(', '); } catch { return ''; } })();
+        return `${i + 1}. [importance ${m.importance.toFixed(2)}${topics ? ` | topics: ${topics}` : ''}] ${m.summary.slice(0, 240)}`;
+      })
+      .join('\n');
+
+    // Group activity by agent for a compact view.
+    const byAgent = new Map<string, number>();
+    const actionTypes = new Map<string, number>();
+    for (const e of recentActivity) {
+      byAgent.set(e.agent_id, (byAgent.get(e.agent_id) || 0) + 1);
+      actionTypes.set(e.action, (actionTypes.get(e.action) || 0) + 1);
+    }
+    const activitySummary = [
+      `Total events (7d): ${recentActivity.length}`,
+      'By agent: ' + Array.from(byAgent.entries()).map(([a, c]) => `${a}=${c}`).join(', '),
+      'By action type: ' + Array.from(actionTypes.entries()).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([a, c]) => `${a}(${c})`).join(', '),
+    ].join('\n');
+
+    const prompt = `You are an analyst surfacing patterns from an AI command-center user's accumulated memory + recent activity. Be honest, specific, and actionable. Reply in JSON with this exact shape:
+
+{
+  "preferences": ["3-6 short statements of what the user repeatedly wants / pushes back on / has codified as standing rules"],
+  "patterns": ["3-5 short observations about how the user works — workflow shape, what they delegate vs do themselves, what topics they keep returning to"],
+  "frictions": ["1-3 short notes on what's NOT working — repeated retries, unfinished workflows, agents underutilized"],
+  "next_moves": ["1-3 concrete suggestions worth surfacing — things the data implies the user should consider"]
+}
+
+Each entry is ONE sentence. Don't pad. If a category genuinely has nothing useful, return empty array. Reply ONLY with the JSON.
+
+---
+TOP HIGH-IMPORTANCE MEMORIES (${topMemories.length} total, showing ${Math.min(topMemories.length, 25)}):
+${memorySnippets}
+
+---
+RECENT ACTIVITY (last 7 days):
+${activitySummary}
+
+---
+SAMPLE OF RECENT EVENTS (newest first, max 20):
+${recentActivity.slice(0, 20).map((e) => `[${e.agent_id}] ${e.action}: ${e.summary.slice(0, 120)}`).join('\n')}
+`;
+
+    let raw: string;
+    try {
+      const { generateContent } = await import('./gemini.js');
+      raw = await generateContent(prompt, 'gemini-2.5-flash-lite');
+    } catch (err) {
+      logger.warn({ err }, '/insights Gemini call failed');
+      await ctx.reply('Could not reach Gemini for insights. Try again in a minute (free-tier rate-limit pause is typical).');
+      return;
+    }
+
+    let parsed: { preferences?: string[]; patterns?: string[]; frictions?: string[]; next_moves?: string[] };
+    try {
+      const { parseJsonResponse } = await import('./gemini.js');
+      const p = parseJsonResponse<typeof parsed>(raw);
+      if (!p) throw new Error('non-JSON');
+      parsed = p;
+    } catch {
+      // Fall back to raw output if parse fails.
+      await ctx.reply('🔍 <b>Insights</b>\n\n' + escapeHtml(raw.slice(0, 3500)), { parse_mode: 'HTML' });
+      return;
+    }
+
+    const fmt = (label: string, items?: string[]) =>
+      items && items.length > 0
+        ? `\n<b>${label}</b>\n` + items.map((s) => `  • ${escapeHtml(s)}`).join('\n')
+        : '';
+
+    const reply =
+      `🔍 <b>Insights</b> <i>(${topMemories.length} memories, ${recentActivity.length} events / 7d)</i>\n` +
+      fmt('Standing preferences', parsed.preferences) +
+      fmt('Workflow patterns', parsed.patterns) +
+      fmt('Frictions', parsed.frictions) +
+      fmt('Worth considering', parsed.next_moves);
+
+    await ctx.reply(reply, { parse_mode: 'HTML' });
+
+    // Log to hive_mind so the meta-event shows in /standup.
+    try {
+      logToHiveMind(AGENT_ID, chatIdStr, 'insights_run', `Surfaced ${(parsed.preferences || []).length + (parsed.patterns || []).length + (parsed.frictions || []).length + (parsed.next_moves || []).length} insights from ${topMemories.length} memories + ${recentActivity.length} events.`);
+    } catch { /* best-effort */ }
+  });
+
+  // /standup — daily ritual digest. Reads hive_mind for last 24h grouped by agent_id.
+  // Per the v1.3 flowchart's War Room: "each agent · last 24h activity".
+  bot.command('standup', async (ctx) => {
+    if (!isAuthorised(ctx.chat!.id)) return;
+    const cutoffEpoch = Math.floor(Date.now() / 1000) - 24 * 60 * 60;
+    const entries = getHiveMindEntries(500).filter((e) => e.created_at >= cutoffEpoch);
+    if (entries.length === 0) {
+      await ctx.reply(
+        '<b>Daily standup</b>\n\nNo agent activity in the last 24h. Either it\'s been quiet, or hive_mind logging isn\'t flowing yet. Run <code>/agents</code> to see who\'s online.',
+        { parse_mode: 'HTML' },
+      );
+      return;
+    }
+    // Group by agent_id, preserve newest-first within each group.
+    const byAgent = new Map<string, typeof entries>();
+    for (const e of entries) {
+      const arr = byAgent.get(e.agent_id) ?? [];
+      arr.push(e);
+      byAgent.set(e.agent_id, arr);
+    }
+    // Stable order: agents with most activity first.
+    const sorted = Array.from(byAgent.entries()).sort((a, b) => b[1].length - a[1].length);
+    const sections: string[] = [];
+    for (const [agentId, agentEntries] of sorted) {
+      const lines = agentEntries.slice(0, 6).map((e) => {
+        const ago = Math.floor((Date.now() / 1000 - e.created_at) / 3600);
+        const agoStr = ago === 0 ? '&lt;1h' : `${ago}h`;
+        return `  • <code>${escapeHtml(e.action)}</code> (${agoStr} ago) — ${escapeHtml(e.summary.slice(0, 140))}`;
+      });
+      const more = agentEntries.length > 6 ? `\n  <i>…and ${agentEntries.length - 6} more</i>` : '';
+      sections.push(`<b>${escapeHtml(agentId)}</b> (${agentEntries.length})\n${lines.join('\n')}${more}`);
+    }
+    const totalAgents = sorted.length;
+    const totalEntries = entries.length;
+    const header = `<b>📋 Daily standup — last 24h</b>\n<i>${totalEntries} entries across ${totalAgents} agent${totalAgents === 1 ? '' : 's'}</i>`;
+    await ctx.reply(`${header}\n\n${sections.join('\n\n')}`, { parse_mode: 'HTML' });
+  });
+
+  // Lead-pipeline approval gates. Research (or any agent driving the lead
+  // campaign workflow per prompts/research-lead-campaign.md) writes
+  // store/lead-runs/<runId>/approvals.json with both gates pending. These
+  // commands flip the relevant gate to approved/denied; Research polls the
+  // file every ~30s during a paused phase.
+  //
+  // Run ID format: run-YYYY-MM-DD-HHMM (validated below to prevent path
+  // traversal).
+  const LEAD_RUN_ID_RE = /^run-\d{4}-\d{2}-\d{2}-\d{4}$/;
+  type LeadGate = 'skiptrace' | 'upload';
+
+  function setLeadApproval(runId: string, gate: LeadGate, status: 'approved' | 'denied', chatId: string): { ok: boolean; error?: string } {
+    if (!LEAD_RUN_ID_RE.test(runId)) return { ok: false, error: 'invalid runId format (expected run-YYYY-MM-DD-HHMM)' };
+    const runDir = path.join(PROJECT_ROOT, 'store', 'lead-runs', runId);
+    if (!fs.existsSync(runDir)) return { ok: false, error: `run not found: ${runId}` };
+    const approvalsPath = path.join(runDir, 'approvals.json');
+    let current: Record<string, { status: string; ts?: number; chat?: string }> = {};
+    if (fs.existsSync(approvalsPath)) {
+      try { current = JSON.parse(fs.readFileSync(approvalsPath, 'utf-8')); } catch { /* malformed; overwrite */ }
+    }
+    current[gate] = { status, ts: Math.floor(Date.now() / 1000), chat: chatId };
+    fs.writeFileSync(approvalsPath, JSON.stringify(current, null, 2));
+    return { ok: true };
+  }
+
+  async function handleLeadApprovalCmd(ctx: any, gate: LeadGate, decision: 'approved' | 'denied') {
+    if (!isAuthorised(ctx.chat!.id)) return;
+    const text = ctx.message?.text || '';
+    const parts = text.trim().split(/\s+/);
+    if (parts.length < 2) {
+      await ctx.reply(`Usage: /${decision === 'approved' ? 'approve' : 'deny'}-${gate} <runId>\nExample: /${decision === 'approved' ? 'approve' : 'deny'}-${gate} run-2026-05-10-2200`);
+      return;
+    }
+    const runId = parts[1].trim();
+    const r = setLeadApproval(runId, gate, decision, ctx.chat!.id.toString());
+    if (!r.ok) { await ctx.reply(`Could not set approval: ${r.error}`); return; }
+    const label = gate === 'skiptrace' ? 'Skip-trace' : 'Stride upload';
+    const verb = decision === 'approved' ? '✅ approved' : '🚫 denied';
+    await ctx.reply(`${label} ${verb} for ${runId}.\nResearch will pick this up on the next poll (~30s).`);
+    try {
+      logToHiveMind(AGENT_ID, ctx.chat!.id.toString(), `lead_${gate}_${decision}`, `Run ${runId} ${gate} gate ${decision} by Telegram.`);
+    } catch { /* best-effort */ }
+  }
+
+  bot.command('approve-skiptrace', async (ctx) => handleLeadApprovalCmd(ctx, 'skiptrace', 'approved'));
+  bot.command('deny-skiptrace',    async (ctx) => handleLeadApprovalCmd(ctx, 'skiptrace', 'denied'));
+  bot.command('approve-upload',    async (ctx) => handleLeadApprovalCmd(ctx, 'upload',    'approved'));
+  bot.command('deny-upload',       async (ctx) => handleLeadApprovalCmd(ctx, 'upload',    'denied'));
 
   // /lock — manually lock the session
   bot.command('lock', async (ctx) => {

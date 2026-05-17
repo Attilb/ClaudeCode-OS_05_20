@@ -6,6 +6,26 @@ import { serve } from '@hono/node-server';
 import fs from 'fs';
 import path from 'path';
 import { AGENT_ID, ALLOWED_CHAT_ID, DASHBOARD_PORT, DASHBOARD_TOKEN, DASHBOARD_URL, PROJECT_ROOT, STORE_DIR, WHATSAPP_ENABLED, SLACK_USER_TOKEN, CONTEXT_LIMIT, agentDefaultModel, CLAUDECLAW_CONFIG } from './config.js';
+import {
+  isAuthorizedToken,
+  identityForToken,
+  bootstrapUsersFromTokensIfMissing,
+  authenticateUser,
+  findUserById,
+  updateUserPassword,
+  recordLogin,
+  createSession,
+  revokeSession,
+  getIdentityFromRequest,
+  setSessionCookie,
+  clearSessionCookie,
+  getSessionCookie,
+  loadUsers,
+} from './dashboard-auth.js';
+import { joinRoom, leaveRoom, takeMic, releaseMic, getRoomSnapshot, shouldForwardAudio, sendToPipecat as sendAudioToPipecat } from './warroom-room.js';
+import { isOpenClawAuthorized, pushOpenClawSay, getOpenClawSince, getOpenClawCursor } from './warroom-openclaw.js';
+import { randomBytes } from 'crypto';
+import { readEnvFile } from './env.js';
 import crypto from 'crypto';
 import {
   getAllScheduledTasks,
@@ -64,6 +84,10 @@ import {
   dismissAgentSuggestion,
   markAgentSuggestionActed,
   getRecentlySuggestedSplits,
+  logConversationTurn,
+  insertPeerMessage,
+  getPeerConversation,
+  type PeerMessage,
 } from './db.js';
 import { computeNextRun } from './scheduler.js';
 import { generateContent, parseJsonResponse } from './gemini.js';
@@ -110,7 +134,7 @@ import * as killSwitches from './kill-switches.js';
 import { getIngestionQuotaStatus, extractViaClaude } from './memory-ingest.js';
 import { WARROOM_ENABLED, WARROOM_PORT } from './config.js';
 import { logger } from './logger.js';
-import { getTelegramConnected, getBotInfo, chatEvents, getIsProcessing, abortActiveQuery, ChatEvent } from './state.js';
+import { getTelegramConnected, getBotInfo, chatEvents, getIsProcessing, abortActiveQuery, ChatEvent, emitChatEvent } from './state.js';
 import { killProcess, isProcessAlive, findProcessesByPattern } from './platform.js';
 
 async function classifyTaskAgent(prompt: string): Promise<string | null> {
@@ -268,6 +292,19 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
   // catch-all unless an earlier route matched. Legacy HTML routes that
   // DO embed the token (warroom?mode=picker|voice, /warroom/text,
   // / under DASHBOARD_LEGACY=true) call requireToken() inline.
+  // Bootstrap user store on first start (idempotent)
+  try {
+    const { created } = bootstrapUsersFromTokensIfMissing();
+    if (created.length > 0) {
+      logger.warn({ count: created.length }, 'users.json bootstrapped from dashboard-tokens.json — temp passwords below MUST be changed on first login');
+      for (const u of created) {
+        logger.warn({ id: u.id, email: u.email, tempPassword: u.tempPassword }, 'TEMP-PASSWORD-OUT (one-time disclosure)');
+      }
+    }
+  } catch (err) {
+    logger.error({ err }, 'user bootstrap failed (non-fatal)');
+  }
+
   app.use('*', async (c, next) => {
     const path = new URL(c.req.url).pathname;
     // Only gate the API surface. Static and HTML pass through.
@@ -275,8 +312,24 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
       await next();
       return;
     }
-    const token = c.req.query('token');
-    if (!DASHBOARD_TOKEN || !token || token !== DASHBOARD_TOKEN) {
+    // OpenClaw bridge has its own shared-secret auth (OPENCLAW_BRIDGE_TOKEN
+    // in .env). The route handlers below verify it via Authorization: Bearer
+    // or ?token=. Skip the dashboard-token gate so external OpenClaw can
+    // reach these without a dashboard token.
+    if (path.startsWith('/api/warroom/openclaw/')) {
+      await next();
+      return;
+    }
+    // Auth endpoints are themselves the credential-issuance path — they
+    // can't be gated by the auth they issue. Login is public; logout/me
+    // are gated below.
+    if (path === '/api/auth/login') {
+      await next();
+      return;
+    }
+    // Accept EITHER session cookie OR token query string. Cookie wins.
+    const identity = getIdentityFromRequest(c);
+    if (!identity) {
       return c.json({ error: 'Unauthorized' }, 401);
     }
     await next();
@@ -287,7 +340,7 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
   // by legacy fallbacks that DO embed the token in the page source.
   function requireToken(c: any): Response | null {
     const token = c.req.query('token');
-    if (!DASHBOARD_TOKEN || !token || token !== DASHBOARD_TOKEN) {
+    if (!isAuthorizedToken(token)) {
       return c.json({ error: 'Unauthorized' }, 401) as Response;
     }
     return null;
@@ -382,10 +435,12 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
   app.get('/', (c) => {
     const chatId = c.req.query('chatId') || '';
     if (legacyMode || !fs.existsSync(newDashboardIndex)) {
-      // Legacy path interpolates DASHBOARD_TOKEN into the HTML, so it
-      // MUST require the token. SPA path doesn't.
+      // Legacy path interpolates the token into the HTML, so it MUST require
+      // a valid token. Use the request's own token (multi-user) so each user
+      // keeps their own URL in subsequent fetches.
       const denied = requireToken(c); if (denied) return denied;
-      return c.html(getDashboardHtml(DASHBOARD_TOKEN, chatId, WARROOM_ENABLED));
+      const userToken = c.req.query('token') || '';
+      return c.html(getDashboardHtml(userToken, chatId, WARROOM_ENABLED));
     }
     // SPA shell. Read fresh on each request so dev rebuilds appear
     // without restart. The frontend reads ?token= and ?chatId= from
@@ -393,7 +448,17 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     // unauthenticated means a token-stripped URL still loads the app
     // instead of showing raw 401 JSON.
     const html = fs.readFileSync(newDashboardIndex, 'utf-8');
-    return c.html(html);
+    // Never cache the shell — its script/css hashes change on every rebuild,
+    // and if the browser keeps an old copy the user is stuck on stale code
+    // long after a deploy. Asset files themselves are hashed and cached
+    // indefinitely, so this only affects the tiny shell.
+    return new Response(html, {
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store, must-revalidate',
+        'Pragma': 'no-cache',
+      },
+    });
   });
 
   // Static asset serving for the Vite-built frontend.
@@ -457,11 +522,13 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     // MUST require a token. The v2 SPA path doesn't.
     if (mode === 'voice') {
       const denied = requireToken(c); if (denied) return denied;
-      return c.html(getWarRoomHtml(DASHBOARD_TOKEN, chatId, WARROOM_PORT));
+      const userToken = c.req.query('token') || '';
+      return c.html(getWarRoomHtml(userToken, chatId, WARROOM_PORT));
     }
     if (mode === 'picker' || legacyMode || !fs.existsSync(newDashboardIndex)) {
       const denied = requireToken(c); if (denied) return denied;
-      return c.html(getWarRoomPickerHtml(DASHBOARD_TOKEN, chatId));
+      const userToken = c.req.query('token') || '';
+      return c.html(getWarRoomPickerHtml(userToken, chatId));
     }
     // v2 SPA shell — no embedded token, safe to serve unauth so a
     // hard-refresh of a token-stripped URL still loads the app.
@@ -480,36 +547,37 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
   //                                   "Recent meetings" list on the
   //                                   picker)
   //   - meeting open                → serve interactive war room
-  function pickerRedirect(chatId: string) {
-    const q = new URLSearchParams({ token: DASHBOARD_TOKEN });
+  function pickerRedirect(chatId: string, token: string) {
+    const q = new URLSearchParams({ token });
     if (chatId) q.set('chatId', chatId);
     return '/warroom?' + q.toString();
   }
   app.get('/warroom/text', (c) => {
-    // Legacy HTML embeds DASHBOARD_TOKEN — gate it inline since the
-    // global middleware now only protects /api/*.
+    // Legacy HTML embeds the token — gate it inline since the global
+    // middleware now only protects /api/*.
     const denied = requireToken(c); if (denied) return denied;
+    const userToken = c.req.query('token') || '';
     const chatId = c.req.query('chatId') || '';
     const meetingId = (c.req.query('meetingId') || '').trim();
     const archive = c.req.query('archive') === '1';
     if (!WARROOM_TEXT_ID_RE.test(meetingId)) {
-      return c.redirect(pickerRedirect(chatId));
+      return c.redirect(pickerRedirect(chatId, userToken));
     }
     const existing = getTextMeeting(meetingId);
     if (!existing) {
-      return c.redirect(pickerRedirect(chatId));
+      return c.redirect(pickerRedirect(chatId, userToken));
     }
     if (existing.ended_at !== null && !archive) {
-      return c.redirect(pickerRedirect(chatId));
+      return c.redirect(pickerRedirect(chatId, userToken));
     }
     // Chat-id mismatch: don't render the page (would let a stale meetingId
     // from chat A render under chat B's session). Send them back to the
     // picker for their actual chat. Legacy meetings with chat_id='' bypass
     // this since they pre-date the migration.
     if (existing.chat_id !== '' && existing.chat_id !== chatId) {
-      return c.redirect(pickerRedirect(chatId));
+      return c.redirect(pickerRedirect(chatId, userToken));
     }
-    return c.html(getWarRoomTextHtml(DASHBOARD_TOKEN, chatId, meetingId));
+    return c.html(getWarRoomTextHtml(userToken, chatId, meetingId));
   });
 
   // Serve War Room background music (user's custom music.mp3 first, then bundled entrance.mp3)
@@ -643,18 +711,37 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
   });
 
   // Return the dynamic agent list for the War Room UI to render cards.
-  // Includes main + all configured agents with their display names.
+  // Includes main + all configured agents + humans/external from
+  // CLAUDECLAW_CONFIG/warroom-humans.json (Dwight, Nichole, OpenClaw etc.).
   app.get('/api/warroom/agents', (c) => {
     const ids = ['main', ...listAgentIds().filter((id) => id !== 'main')];
-    const agents = ids.map((id) => {
+    const agents: Array<{ id: string; name: string; description: string; type: string }> = ids.map((id) => {
       try {
-        if (id === 'main') return { id: 'main', name: 'Main', description: 'General ops and triage' };
+        if (id === 'main') return { id: 'main', name: 'Main', description: 'General ops and triage', type: 'agent' };
         const cfg = loadAgentConfig(id);
-        return { id, name: cfg.name || id, description: cfg.description || '' };
+        return { id, name: cfg.name || id, description: cfg.description || '', type: 'agent' };
       } catch {
-        return { id, name: id, description: '' };
+        return { id, name: id, description: '', type: 'agent' };
       }
     });
+    // Append humans/external participants if configured.
+    try {
+      const humansPath = path.join(CLAUDECLAW_CONFIG, 'warroom-humans.json');
+      if (fs.existsSync(humansPath)) {
+        const raw = JSON.parse(fs.readFileSync(humansPath, 'utf-8')) as Array<Record<string, unknown>>;
+        if (Array.isArray(raw)) {
+          for (const e of raw) {
+            if (typeof e.id !== 'string' || typeof e.name !== 'string') continue;
+            agents.push({
+              id: String(e.id),
+              name: String(e.name),
+              description: typeof e.description === 'string' ? e.description : '',
+              type: typeof e.type === 'string' ? String(e.type) : 'human',
+            });
+          }
+        }
+      }
+    } catch { /* malformed humans file → silently ignore, return agents only */ }
     return c.json({ agents });
   });
 
@@ -751,7 +838,8 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     const nextMode = body.mode !== undefined ? body.mode : current.mode;
 
     if (!getValidPinAgents().has(nextAgent)) {
-      return c.json({ ok: false, error: 'invalid agent; must be one of main, research, comms, content, ops' }, 400);
+      const allowed = [...getValidPinAgents()].sort().join(', ');
+      return c.json({ ok: false, error: `invalid agent; must be one of ${allowed}` }, 400);
     }
     if (!VALID_PIN_MODES.has(nextMode)) {
       return c.json({ ok: false, error: 'invalid mode; must be one of direct, auto' }, 400);
@@ -784,6 +872,100 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     } catch (err) {
       return c.json({ ok: false, error: String(err) }, 500);
     }
+  });
+
+  // ──────────────────────────────────────────────────────────────────
+  // Multi-peer War Room mic-lock (push-to-talk).
+  //
+  // The /ws/warroom proxy fans Pipecat output to every connected peer.
+  // The mic-lock decides whose mic audio reaches Pipecat. Force-takeover
+  // semantics: whoever presses Take Mic gets it, the previous holder is
+  // silently dropped. Polled state from /room/state drives the UI.
+  // ──────────────────────────────────────────────────────────────────
+
+  app.get('/api/warroom/room/state', (c) => {
+    const peerId = c.req.query('peerId') || '';
+    // sinceOpenClawId: client passes its last-seen OpenClaw cursor so the
+    // response only carries fresh entries. Zero/missing → return everything
+    // in the ring buffer (used on first poll / page load to backfill).
+    const sinceRaw = c.req.query('sinceOpenClawId') || '0';
+    const sinceId = parseInt(sinceRaw, 10) || 0;
+    return c.json({
+      ok: true,
+      ...getRoomSnapshot(peerId),
+      openClaw: {
+        cursor: getOpenClawCursor(),
+        entries: getOpenClawSince(sinceId),
+      },
+    });
+  });
+
+  app.post('/api/warroom/room/mic/take', async (c) => {
+    let body: { peerId?: string } = {};
+    try { body = await c.req.json(); } catch { /* empty */ }
+    const peerId = (body.peerId || '').trim();
+    if (!peerId) return c.json({ ok: false, error: 'peerId required' }, 400);
+    const r = takeMic(peerId);
+    if (!r.ok) return c.json({ ok: false, error: 'peer not in room' }, 400);
+    return c.json({ ok: true, holder: r.holder });
+  });
+
+  app.post('/api/warroom/room/mic/release', async (c) => {
+    let body: { peerId?: string } = {};
+    try { body = await c.req.json(); } catch { /* empty */ }
+    const peerId = (body.peerId || '').trim();
+    if (!peerId) return c.json({ ok: false, error: 'peerId required' }, 400);
+    const r = releaseMic(peerId);
+    return c.json({ ok: r.ok });
+  });
+
+  // ──────────────────────────────────────────────────────────────────
+  // OpenClaw bridge (Phase 4c, text-only). The external @Dranos_bot
+  // process POSTs /say with its shared-secret token; the message lands
+  // in a server-side ring buffer that the dashboard's room-state poll
+  // surfaces to Dwight + Nichole live. Outbound: /transcript/recent lets
+  // OpenClaw poll for the active meeting's transcript so he has context.
+  // Auth: OPENCLAW_BRIDGE_TOKEN env var (Bearer header or ?token=).
+  // ──────────────────────────────────────────────────────────────────
+
+  function getOpenClawAuthToken(c: any): string {
+    const header = (c.req.header('authorization') || '') as string;
+    if (header.toLowerCase().startsWith('bearer ')) return header.slice(7).trim();
+    return c.req.query('token') || '';
+  }
+
+  app.post('/api/warroom/openclaw/say', async (c) => {
+    const token = getOpenClawAuthToken(c);
+    if (!isOpenClawAuthorized(token)) {
+      return c.json({ ok: false, error: 'Unauthorized' }, 401);
+    }
+    let body: { text?: string } = {};
+    try { body = await c.req.json(); } catch { /* empty */ }
+    const text = (body.text || '').trim();
+    if (!text) return c.json({ ok: false, error: 'text required' }, 400);
+    if (text.length > 4000) return c.json({ ok: false, error: 'text too long (max 4000 chars)' }, 400);
+    const entry = pushOpenClawSay(text);
+    return c.json({ ok: true, id: entry.id, ts: entry.ts });
+  });
+
+  app.get('/api/warroom/openclaw/transcript/recent', (c) => {
+    const token = getOpenClawAuthToken(c);
+    if (!isOpenClawAuthorized(token)) {
+      return c.json({ ok: false, error: 'Unauthorized' }, 401);
+    }
+    const limit = Math.max(1, Math.min(200, parseInt(c.req.query('limit') || '50', 10) || 50));
+    // Find the most recent voice meeting (active if any, else last ended).
+    const meetings = getWarRoomMeetings(1);
+    if (meetings.length === 0) {
+      return c.json({ ok: true, meeting: null, entries: [] });
+    }
+    const m = meetings[0];
+    const entries = getWarRoomTranscript(m.id, { limit }).slice(-limit);
+    return c.json({
+      ok: true,
+      meeting: { id: m.id, startedAt: m.started_at, endedAt: m.ended_at, agent: m.pinned_agent, mode: m.mode },
+      entries,
+    });
   });
 
   // ──────────────────────────────────────────────────────────────────
@@ -1924,7 +2106,7 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     const agentId = c.req.param('id');
     const chatId = c.req.query('chatId') || ALLOWED_CHAT_ID || '';
     const limit = parseInt(c.req.query('limit') || '4', 10);
-    const turns = getAgentRecentConversation(agentId, chatId, limit);
+    const turns = getAgentRecentConversation(agentId, chatId, limit).map(projectPhotoMarkers);
     return c.json({ turns });
   });
 
@@ -2856,6 +3038,107 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     return c.json({ entries });
   });
 
+  // Project [SEND_PHOTO|url|caption?] markers stored in conversation_log
+  // into the structured photoUrl/photoCaption fields the chat SPA expects.
+  // Keeps the DB schema flat (single content column) while the UI gets
+  // typed photo metadata. Idempotent — runs once per row on read.
+  function projectPhotoMarkers(turn: any) {
+    if (!turn || typeof turn.content !== 'string') return turn;
+    const m = turn.content.match(/^\[SEND_PHOTO\|([^|\]]+)(?:\|([^\]]*))?\]\s*$/);
+    if (!m) return turn;
+    return { ...turn, content: '', photoUrl: m[1], photoCaption: m[2] || undefined };
+  }
+
+  // ── Auth endpoints ─────────────────────────────────────────────────
+
+  /**
+   * POST /api/auth/login
+   * Body: { email, password }
+   * On success: sets HttpOnly session cookie, returns { ok, id, name, email, mustChangePassword }
+   * On failure: 401 { error }
+   */
+  app.post('/api/auth/login', async (c) => {
+    let body: { email?: string; password?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'invalid json' }, 400);
+    }
+    const email = (body?.email || '').trim();
+    const password = body?.password || '';
+    if (!email || !password) return c.json({ error: 'email and password required' }, 400);
+
+    const user = authenticateUser(email, password);
+    if (!user) {
+      // Logged at warn so brute-force attempts surface in audit
+      logger.warn({ email }, 'login failed');
+      return c.json({ error: 'invalid credentials' }, 401);
+    }
+    const sid = createSession(user.id, {
+      userAgent: c.req.header('user-agent') || '',
+      ip: c.req.header('x-forwarded-for') || c.req.header('cf-connecting-ip') || '',
+    });
+    setSessionCookie(c, sid);
+    recordLogin(user.id);
+    logger.info({ userId: user.id, email: user.email }, 'login ok');
+    return c.json({
+      ok: true,
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      mustChangePassword: !!user.mustChangePassword,
+    });
+  });
+
+  app.post('/api/auth/logout', async (c) => {
+    const sid = getSessionCookie(c);
+    revokeSession(sid);
+    clearSessionCookie(c);
+    return c.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', async (c) => {
+    const identity = getIdentityFromRequest(c);
+    if (!identity) return c.json({ error: 'not authenticated' }, 401);
+    const user = findUserById(identity.id);
+    return c.json({
+      id: identity.id,
+      name: identity.name,
+      email: user?.email || null,
+      mustChangePassword: !!user?.mustChangePassword,
+    });
+  });
+
+  /**
+   * POST /api/auth/change-password
+   * Body: { currentPassword, newPassword }
+   * Requires authenticated session.
+   */
+  app.post('/api/auth/change-password', async (c) => {
+    const identity = getIdentityFromRequest(c);
+    if (!identity) return c.json({ error: 'not authenticated' }, 401);
+    let body: { currentPassword?: string; newPassword?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'invalid json' }, 400);
+    }
+    const currentPw = body?.currentPassword || '';
+    const newPw = body?.newPassword || '';
+    if (!newPw || newPw.length < 8) return c.json({ error: 'new password must be at least 8 characters' }, 400);
+
+    const user = findUserById(identity.id);
+    if (!user) return c.json({ error: 'user not found' }, 404);
+    // Verify current password (anti-account-takeover even on stolen session)
+    if (!authenticateUser(user.email, currentPw)) {
+      logger.warn({ userId: user.id }, 'change-password failed: bad current password');
+      return c.json({ error: 'current password is incorrect' }, 401);
+    }
+    updateUserPassword(user.id, newPw);
+    logger.info({ userId: user.id }, 'password changed');
+    return c.json({ ok: true });
+  });
+
   // ── Chat endpoints ─────────────────────────────────────────────────
 
   // SSE stream for real-time chat updates
@@ -2914,7 +3197,8 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     if (!chatId) return c.json({ turns: [] });
     const limit = parseInt(c.req.query('limit') || '40', 10);
     const beforeId = c.req.query('beforeId');
-    const turns = getConversationPage(chatId, limit, beforeId ? parseInt(beforeId, 10) : undefined);
+    const raw = getConversationPage(chatId, limit, beforeId ? parseInt(beforeId, 10) : undefined);
+    const turns = raw.map(projectPhotoMarkers);
     return c.json({ turns });
   });
 
@@ -2935,6 +3219,302 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     // Fire-and-forget: response comes via SSE
     void processMessageFromDashboard(botApi, message);
     return c.json({ ok: true });
+  });
+
+  // Image upload for chat — saves to STORE_DIR/chat-uploads/, logs as a user
+  // turn, emits user_photo SSE so the other person on the chat sees it live.
+  // Multipart/form-data with `image` field + optional `caption` field.
+  app.post('/api/chat/upload-image', async (c) => {
+    const me = getIdentityFromRequest(c);
+    if (!me) return c.json({ error: 'unauthorized' }, 401);
+    const chatId = ALLOWED_CHAT_ID || '';
+    if (!chatId) return c.json({ error: 'no chat configured' }, 503);
+
+    let bytes: Buffer | null = null;
+    let caption = '';
+    let origName = 'image';
+    const ct = c.req.header('content-type') || '';
+    try {
+      if (!ct.startsWith('multipart/form-data')) {
+        return c.json({ error: 'content-type must be multipart/form-data' }, 400);
+      }
+      const form = await c.req.formData();
+      const file = form.get('image');
+      if (!file || typeof file === 'string') return c.json({ error: 'missing "image" file field' }, 400);
+      bytes = Buffer.from(await (file as File).arrayBuffer());
+      origName = (file as File).name || 'image';
+      const cap = form.get('caption');
+      if (typeof cap === 'string') caption = cap.trim().slice(0, 500);
+    } catch {
+      return c.json({ error: 'failed to read upload' }, 400);
+    }
+
+    if (!bytes || bytes.length === 0) return c.json({ error: 'empty upload' }, 400);
+    if (bytes.length > 10 * 1024 * 1024) return c.json({ error: 'image too large (max 10 MB)' }, 400);
+
+    // Sniff extension by magic bytes so a renamed .png is served correctly.
+    let ext = 'png';
+    if (bytes.length >= 12) {
+      if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) ext = 'jpg';
+      else if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) ext = 'png';
+      else if (
+        bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+        bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+      ) ext = 'webp';
+      else if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) ext = 'gif';
+      else {
+        return c.json({ error: 'unsupported image type (PNG, JPEG, WebP, GIF only)' }, 400);
+      }
+    }
+
+    const uploadsDir = path.join(STORE_DIR, 'chat-uploads');
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    const fname = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`;
+    const absPath = path.join(uploadsDir, fname);
+    fs.writeFileSync(absPath, bytes);
+
+    const url = `/uploads/chat/${fname}`;
+    // Log to conversation_log so it survives reloads. The content marker is
+    // a [SEND_PHOTO] tag plus the public URL, matching the existing parsing
+    // pattern in bot.ts. Caption goes in the content string for visibility.
+    const logged = caption
+      ? `[SEND_PHOTO|${url}|${caption.replace(/\|/g, ' ')}]`
+      : `[SEND_PHOTO|${url}]`;
+    logConversationTurn(chatId, 'user', logged);
+
+    emitChatEvent({
+      type: 'user_photo',
+      chatId,
+      content: '',
+      source: 'dashboard',
+      url,
+      caption: caption || undefined,
+    });
+
+    return c.json({ ok: true, url, caption });
+  });
+
+  // Reply directly to a specific agent from the All-chat by referencing their
+  // last bubble. The frontend captures the agentId + a quoted snippet + the
+  // user's reply text; we dispatch as a normal mission task to that agent
+  // with the quoted context baked into the prompt. The user's text is also
+  // logged to conversation_log so it appears in the All chat as a user bubble
+  // (with a "↪ replying to <agent>" prefix).
+  app.post('/api/chat/reply-to-agent', async (c) => {
+    const me = getIdentityFromRequest(c);
+    if (!me) return c.json({ error: 'unauthorized' }, 401);
+    const body = await c.req.json<{ agentId?: string; message?: string; quotedSnippet?: string }>();
+    const agentId = (body?.agentId || '').trim();
+    const message = (body?.message || '').trim();
+    const quoted = (body?.quotedSnippet || '').trim();
+
+    if (!agentId) return c.json({ error: 'agentId required' }, 400);
+    if (!message) return c.json({ error: 'message required' }, 400);
+    if (message.length > 4000) return c.json({ error: 'message too long (max 4000 chars)' }, 400);
+
+    const validAgents = ['main', ...listAgentIds()];
+    if (!validAgents.includes(agentId)) {
+      return c.json({ error: `Unknown agent: ${agentId}` }, 400);
+    }
+
+    const chatId = ALLOWED_CHAT_ID || '';
+    if (!chatId) return c.json({ error: 'no chat configured' }, 503);
+
+    // Log the user's reply to conversation_log so it shows in the All chat
+    // as a regular user bubble, with a one-line "↪ replying to <agent>" lead.
+    const senderName = me.name || me.id;
+    const replyLead = `↪ ${senderName} → ${agentId}` + (quoted ? ` · re: "${quoted.slice(0, 80).replace(/\n/g, ' ')}"` : '');
+    const userTurnContent = `${replyLead}\n\n${message}`;
+    logConversationTurn(chatId, 'user', userTurnContent);
+
+    // Emit SSE so connected clients (Dwight + Nichole both) see it live.
+    emitChatEvent({
+      type: 'user_message',
+      chatId,
+      content: userTurnContent,
+      source: 'dashboard',
+    });
+
+    // Build the prompt for the target agent. Include the quoted context so the
+    // agent knows what's being replied to.
+    const promptParts = [
+      `${senderName} replied to your previous message in the All chat.`,
+    ];
+    if (quoted) {
+      promptParts.push('', 'Your message (excerpt):', '> ' + quoted.split('\n').join('\n> '));
+    }
+    promptParts.push('', `${senderName}'s reply:`, message);
+    const prompt = promptParts.join('\n');
+    const title = `Reply from ${senderName}: ${message.slice(0, 60).replace(/\n/g, ' ')}`;
+
+    const id = crypto.randomBytes(4).toString('hex');
+    createMissionTask(id, title, prompt, agentId, 'dashboard', 7);
+
+    return c.json({ ok: true, missionId: id, agentId });
+  });
+
+  // Serve chat upload files. Filenames are server-generated (timestamp+rand+ext),
+  // so we still defense-in-depth path-validate before reading.
+  app.get('/uploads/chat/:filename', (c) => {
+    const fname = c.req.param('filename');
+    if (!/^[a-z0-9.-]+$/i.test(fname) || fname.includes('..')) {
+      return c.json({ error: 'invalid filename' }, 400);
+    }
+    const uploadsDir = path.join(STORE_DIR, 'chat-uploads');
+    const absPath = path.join(uploadsDir, fname);
+    if (!absPath.startsWith(uploadsDir + path.sep)) return c.json({ error: 'invalid path' }, 400);
+    if (!fs.existsSync(absPath)) return c.json({ error: 'not found' }, 404);
+    const data = fs.readFileSync(absPath);
+    const ext = fname.split('.').pop()?.toLowerCase() || 'png';
+    const ctMap: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+    return new Response(new Uint8Array(data), {
+      headers: {
+        'Content-Type': ctMap[ext] || 'image/png',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      },
+    });
+  });
+
+  // Broadcast: send one message to all sub-agents at once via the mission queue.
+  // The user types in the All tab; each sub-agent picks up its own mission task
+  // within ~60s and replies in its own conversation_log thread. The All tab
+  // shows all responses together because it queries chat_id across agent_ids.
+  // Main is excluded from the fan-out — it's the orchestrator, addressed via
+  // the regular /api/chat/send path. Returns the list of agent IDs the message
+  // was fanned out to so the UI can show "broadcast to N agents" feedback.
+  app.post('/api/chat/broadcast', async (c) => {
+    const identity = getIdentityFromRequest(c);
+    if (!identity) return c.json({ error: 'unauthorized' }, 401);
+    const body = await c.req.json<{ message?: string }>();
+    const message = body?.message?.trim();
+    if (!message) return c.json({ error: 'message required' }, 400);
+
+    const chatId = ALLOWED_CHAT_ID || '';
+    if (!chatId) return c.json({ error: 'no chat configured' }, 503);
+
+    // List sub-agents from the agents/ directory. Excludes main.
+    const agentsDir = path.join(PROJECT_ROOT, 'agents');
+    const subAgents: string[] = [];
+    try {
+      for (const entry of fs.readdirSync(agentsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        if (entry.name.startsWith('_')) continue; // skip _template etc
+        if (entry.name === 'main') continue;
+        // Verify it's a real agent dir (has agent.yaml)
+        if (fs.existsSync(path.join(agentsDir, entry.name, 'agent.yaml'))) {
+          subAgents.push(entry.name);
+        }
+      }
+    } catch (err) {
+      logger.error({ err }, 'Failed to enumerate agents/ for broadcast');
+      return c.json({ error: 'agent enumeration failed' }, 500);
+    }
+
+    if (subAgents.length === 0) {
+      return c.json({ error: 'no sub-agents found' }, 500);
+    }
+
+    // Log the broadcast author's message once into conversation_log under
+    // agent_id='broadcast' so it shows in the All tab. Each agent's individual
+    // response will be logged under its own agent_id when it runs the task.
+    const senderPrefix = identity.id === 'dwight' ? '' : `[${identity.name}] `;
+    const broadcastTitle = `[Broadcast from ${identity.name}]`;
+    const fullMessage = `${senderPrefix}${message}`;
+    logConversationTurn(chatId, 'user', `${broadcastTitle}: ${fullMessage}`, undefined, 'broadcast');
+
+    // Fire one mission task per sub-agent. Each agent picks it up via its
+    // own mission-task daemon thread and processes asynchronously.
+    const dispatched: string[] = [];
+    for (const agent of subAgents) {
+      try {
+        const id = crypto.randomBytes(4).toString('hex');
+        createMissionTask(id, broadcastTitle, fullMessage, agent, 'broadcast', 5);
+        dispatched.push(agent);
+      } catch (err) {
+        logger.error({ err, agent }, 'Failed to enqueue broadcast for agent');
+      }
+    }
+
+    // Emit the user's message to SSE so the UI updates immediately even
+    // before the polling cycle picks up the conversation_log insert.
+    emitChatEvent({
+      type: 'user_message',
+      chatId,
+      content: `${broadcastTitle}: ${fullMessage}`,
+      source: 'dashboard',
+      agentId: 'broadcast',
+    });
+
+    return c.json({ ok: true, dispatched, count: dispatched.length });
+  });
+
+  // ── Peer (human-to-human) chat endpoints ─────────────────────────────
+  // Direct messages between Dwight and Nichole (or any two dashboard identities)
+  // with no agent in the loop. Sender resolved from the auth token. Recipient
+  // is the `to` parameter (an identity id like 'dwight' or 'nichole').
+
+  // List peer identities the current user can DM. Excludes themselves.
+  // Reads ~/.claudeclaw/dashboard-tokens.json plus the implicit 'dwight'
+  // identity behind DASHBOARD_TOKEN.
+  app.get('/api/peer/identities', (c) => {
+    const me = getIdentityFromRequest(c);
+    if (!me) return c.json({ error: 'unauthorized' }, 401);
+    const identities: Array<{ id: string; name: string }> = [];
+    // Always include dwight (the main DASHBOARD_TOKEN identity)
+    if (me.id !== 'dwight') identities.push({ id: 'dwight', name: 'Dwight' });
+    // Add anyone from dashboard-tokens.json
+    try {
+      const tokensFile = path.join(CLAUDECLAW_CONFIG, 'dashboard-tokens.json');
+      if (fs.existsSync(tokensFile)) {
+        const raw = JSON.parse(fs.readFileSync(tokensFile, 'utf-8')) as Array<{ id: string; name?: string }>;
+        for (const entry of raw) {
+          if (!entry?.id || entry.id === me.id) continue;
+          // Skip non-human identities (e.g. openclaw-dranos is a bot bridge)
+          if (entry.id === 'openclaw-dranos') continue;
+          if (identities.find((x) => x.id === entry.id)) continue;
+          identities.push({ id: entry.id, name: entry.name || entry.id });
+        }
+      }
+    } catch (err) {
+      logger.warn({ err }, 'Failed to read dashboard-tokens.json for peer list');
+    }
+    return c.json({ identities });
+  });
+
+  app.get('/api/peer/conversation', (c) => {
+    const me = getIdentityFromRequest(c);
+    if (!me) return c.json({ error: 'unauthorized' }, 401);
+    const withId = c.req.query('with') || '';
+    if (!withId) return c.json({ error: 'with required' }, 400);
+    const limit = parseInt(c.req.query('limit') || '200', 10);
+    const messages = getPeerConversation(me.id, withId, limit);
+    return c.json({ messages });
+  });
+
+  app.post('/api/peer/send', async (c) => {
+    const me = getIdentityFromRequest(c);
+    if (!me) return c.json({ error: 'unauthorized' }, 401);
+    const body = await c.req.json<{ to?: string; message?: string }>();
+    const toId = (body?.to || '').trim();
+    const message = (body?.message || '').trim();
+    if (!toId || !message) return c.json({ error: 'to and message required' }, 400);
+    if (toId === me.id) return c.json({ error: 'cannot DM self' }, 400);
+
+    const saved = insertPeerMessage(me.id, me.name, toId, message);
+
+    // Broadcast to all SSE clients. Each viewer's frontend will filter
+    // for messages where they are either sender or recipient.
+    emitChatEvent({
+      type: 'peer_message',
+      chatId: ALLOWED_CHAT_ID || '',
+      content: message,
+      source: 'dashboard',
+      // Stash peer-specific fields in the ChatEvent for the frontend to read.
+      // The ChatEvent shape is loose enough to carry these.
+      ...({ peerFromId: saved.from_id, peerFromName: saved.from_name, peerToId: saved.to_id, peerId: saved.id } as any),
+    });
+
+    return c.json({ ok: true, id: saved.id });
   });
 
   // Abort current processing
@@ -2983,7 +3563,11 @@ export function startDashboard(botApi?: Api<RawApi>): void {
   // dashboard-token leak away from full mutation access. Operators who
   // want Cloudflare-tunneled or LAN access opt in via DASHBOARD_BIND in
   // .env (e.g. `DASHBOARD_BIND=0.0.0.0`).
-  const bindHost = (process.env.DASHBOARD_BIND || '127.0.0.1').trim() || '127.0.0.1';
+  const bindHost = (
+    process.env.DASHBOARD_BIND
+    || readEnvFile(['DASHBOARD_BIND']).DASHBOARD_BIND
+    || '127.0.0.1'
+  ).trim() || '127.0.0.1';
   if (bindHost !== '127.0.0.1' && bindHost !== 'localhost') {
     logger.warn(
       { bindHost, port: DASHBOARD_PORT },
@@ -3019,14 +3603,6 @@ export function startDashboard(botApi?: Api<RawApi>): void {
     if (WSServer) {
       const wss = new WSServer({ noServer: true });
 
-      // Bound on the buffered queue used while the backend WS is still
-      // opening. Without these, an unauthenticated or slow client could
-      // flood the proxy and grow node memory unbounded. Numbers are
-      // generous for real audio bursts (16kHz PCM16 @ ~50fps) during the
-      // <1s backend open window but small enough to reject abuse.
-      const MAX_BUFFERED_MESSAGES = 256;
-      const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
-
       (server as unknown as import('http').Server).on('upgrade', (
         req: import('http').IncomingMessage,
         socket: import('stream').Duplex,
@@ -3039,54 +3615,45 @@ export function startDashboard(botApi?: Api<RawApi>): void {
         // Without this, anyone who can reach the dashboard port could
         // proxy into the local Pipecat War Room socket with no auth.
         const token = url.searchParams.get('token');
-        if (!DASHBOARD_TOKEN || token !== DASHBOARD_TOKEN) {
+        if (!isAuthorizedToken(token)) {
           socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();
           return;
         }
+        const identity = identityForToken(token);
+        if (!identity) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        // peerId is per browser tab: client supplies a uuid in
+        // sessionStorage so a page refresh rejoins as the same peer.
+        // Missing/short peerId → we generate one server-side.
+        let peerId = url.searchParams.get('peerId') || '';
+        if (!/^[a-zA-Z0-9_-]{6,64}$/.test(peerId)) {
+          peerId = randomBytes(8).toString('hex');
+        }
 
         wss.handleUpgrade(req, socket, head, (clientWs: any) => {
-          const remote = new WS(`ws://127.0.0.1:${WARROOM_PORT}`);
-          let remoteReady = false;
-          const buffered: (Buffer | ArrayBuffer | string)[] = [];
-          let bufferedBytes = 0;
-
-          remote.on('open', () => {
-            remoteReady = true;
-            for (const msg of buffered) remote.send(msg);
-            buffered.length = 0;
-            bufferedBytes = 0;
-          });
-          remote.on('message', (data: Buffer | ArrayBuffer | string) => {
-            if (clientWs.readyState === 1) clientWs.send(data);
-          });
-          remote.on('close', () => clientWs.close());
-          remote.on('error', (err: Error) => {
-            logger.warn({ err }, 'War Room WS proxy: remote error');
-            try { clientWs.close(1011, 'War Room server error'); } catch { /* ok */ }
-          });
+          joinRoom(
+            { peerId, identityId: identity.id, identityName: identity.name, ws: clientWs, joinedAt: Date.now() },
+            WS,
+          );
 
           clientWs.on('message', (data: Buffer | ArrayBuffer | string) => {
-            if (remoteReady) { remote.send(data); return; }
-            const size = typeof data === 'string'
-              ? Buffer.byteLength(data)
-              : (data as Buffer | ArrayBuffer).byteLength ?? 0;
-            if (buffered.length >= MAX_BUFFERED_MESSAGES || bufferedBytes + size > MAX_BUFFERED_BYTES) {
-              logger.warn({ buffered: buffered.length, bufferedBytes }, 'War Room WS proxy: buffer overflow, closing client');
-              try { clientWs.close(1013, 'backend not ready'); } catch { /* ok */ }
-              try { remote.close(); } catch { /* ok */ }
-              return;
-            }
-            buffered.push(data);
-            bufferedBytes += size;
+            // Mic-lock enforcement at the proxy: only the current holder's
+            // frames reach Pipecat. Everyone else's audio is silently
+            // dropped (they're observers until they Take Mic).
+            if (!shouldForwardAudio(peerId)) return;
+            sendAudioToPipecat(data);
           });
           clientWs.on('close', () => {
-            if (remote.readyState <= 1) remote.close();
+            leaveRoom(peerId);
           });
         });
       });
 
-      logger.info('War Room WebSocket proxy active at /ws/warroom');
+      logger.info('War Room WebSocket proxy active at /ws/warroom (multi-peer room)');
     }
     }).catch((err: unknown) => {
       logger.warn({ err }, 'Could not set up War Room WS proxy');

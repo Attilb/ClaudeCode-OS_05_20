@@ -1,23 +1,27 @@
 // Token + chatId come from the URL query string (set by the Telegram deep
-// link or by a saved bookmark). We persist both to sessionStorage on first
-// load so subsequent navigations keep working without rewriting the URL.
-// We never use localStorage: dashboardToken is sensitive, and storing it
-// across browser sessions would enlarge its blast radius.
+// link or by a saved bookmark). We persist both to localStorage on first
+// load so the user can subsequently type just `https://mc.thelandmuleos.org`
+// without the token in the URL. Dwight rule 2026-05-14: prioritize UX
+// (typeable bare URL after first auth) over the marginal blast-radius
+// concern of localStorage vs sessionStorage. The token is already exposed
+// in URL query strings and bookmarks; localStorage isn't materially worse.
 
 const url = new URL(window.location.href);
 
 let cachedToken = url.searchParams.get('token') || '';
 if (cachedToken) {
-  try { sessionStorage.setItem('claudeclaw.token', cachedToken); } catch {}
+  try { localStorage.setItem('claudeclaw.token', cachedToken); } catch {}
 } else {
-  try { cachedToken = sessionStorage.getItem('claudeclaw.token') || ''; } catch {}
+  // Read from localStorage first (persistent), fall back to sessionStorage
+  // for users with a recent-session token from before this change shipped.
+  try { cachedToken = localStorage.getItem('claudeclaw.token') || sessionStorage.getItem('claudeclaw.token') || ''; } catch {}
 }
 
 let cachedChatId = url.searchParams.get('chatId') || '';
 if (cachedChatId) {
-  try { sessionStorage.setItem('claudeclaw.chatId', cachedChatId); } catch {}
+  try { localStorage.setItem('claudeclaw.chatId', cachedChatId); } catch {}
 } else {
-  try { cachedChatId = sessionStorage.getItem('claudeclaw.chatId') || ''; } catch {}
+  try { cachedChatId = localStorage.getItem('claudeclaw.chatId') || sessionStorage.getItem('claudeclaw.chatId') || ''; } catch {}
 }
 
 export const dashboardToken = cachedToken;
@@ -34,8 +38,24 @@ export class ApiError extends Error {
   }
 }
 
+// All fetches send credentials (cookies) AND, if we still have a legacy
+// token cached, also tack it onto the URL. Either path authenticates on
+// the server side.
+const FETCH_OPTS_BASE: RequestInit = { credentials: 'include' };
+
+/** On any 401 from an API call, redirect to /login (preserving the next path). */
+function handle401AndMaybeRedirect(path: string) {
+  // Avoid redirect loops — already on login or change-password? Don't bounce.
+  const cur = window.location.pathname;
+  if (cur === '/login' || cur === '/change-password') return;
+  const next = encodeURIComponent(window.location.pathname + window.location.search);
+  // Use replace so the broken page doesn't end up in back-history
+  window.location.replace(`/login?next=${next}`);
+}
+
 export async function apiGet<T = unknown>(path: string): Promise<T> {
-  const res = await fetch(withToken(path), { method: 'GET' });
+  const res = await fetch(withToken(path), { ...FETCH_OPTS_BASE, method: 'GET' });
+  if (res.status === 401) handle401AndMaybeRedirect(path);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new ApiError(res.status, body, `GET ${path} failed: ${res.status}`);
@@ -45,10 +65,12 @@ export async function apiGet<T = unknown>(path: string): Promise<T> {
 
 export async function apiPost<T = unknown>(path: string, body?: unknown): Promise<T> {
   const res = await fetch(withToken(path), {
+    ...FETCH_OPTS_BASE,
     method: 'POST',
     headers: body ? { 'content-type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (res.status === 401) handle401AndMaybeRedirect(path);
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
     throw new ApiError(res.status, errBody, `POST ${path} failed: ${res.status}`);
@@ -58,10 +80,12 @@ export async function apiPost<T = unknown>(path: string, body?: unknown): Promis
 
 export async function apiPatch<T = unknown>(path: string, body: unknown): Promise<T> {
   const res = await fetch(withToken(path), {
+    ...FETCH_OPTS_BASE,
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
+  if (res.status === 401) handle401AndMaybeRedirect(path);
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
     throw new ApiError(res.status, errBody, `PATCH ${path} failed: ${res.status}`);
@@ -69,12 +93,25 @@ export async function apiPatch<T = unknown>(path: string, body: unknown): Promis
   return res.json();
 }
 
+// Multipart upload — caller passes a FormData instance.
+export async function apiUpload<T = unknown>(path: string, form: FormData): Promise<T> {
+  const res = await fetch(withToken(path), { ...FETCH_OPTS_BASE, method: 'POST', body: form });
+  if (res.status === 401) handle401AndMaybeRedirect(path);
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new ApiError(res.status, errBody, `UPLOAD ${path} failed: ${res.status}`);
+  }
+  return res.json();
+}
+
 export async function apiPut<T = unknown>(path: string, body: unknown): Promise<T> {
   const res = await fetch(withToken(path), {
+    ...FETCH_OPTS_BASE,
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
+  if (res.status === 401) handle401AndMaybeRedirect(path);
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({}));
     throw new ApiError(res.status, errBody, `PUT ${path} failed: ${res.status}`);
@@ -83,12 +120,27 @@ export async function apiPut<T = unknown>(path: string, body: unknown): Promise<
 }
 
 export async function apiDelete<T = unknown>(path: string): Promise<T> {
-  const res = await fetch(withToken(path), { method: 'DELETE' });
+  const res = await fetch(withToken(path), { ...FETCH_OPTS_BASE, method: 'DELETE' });
+  if (res.status === 401) handle401AndMaybeRedirect(path);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new ApiError(res.status, body, `DELETE ${path} failed: ${res.status}`);
   }
   return res.json();
+}
+
+/** Log out: hits /api/auth/logout to clear the session cookie + redirects. */
+export async function logout(): Promise<void> {
+  try {
+    await fetch('/api/auth/logout', { ...FETCH_OPTS_BASE, method: 'POST' });
+  } catch {
+    // Ignore network error — still clear local state and redirect
+  }
+  try {
+    localStorage.removeItem('claudeclaw.token');
+    sessionStorage.removeItem('claudeclaw.token');
+  } catch {}
+  window.location.replace('/login');
 }
 
 export function tokenizedSseUrl(path: string): string {

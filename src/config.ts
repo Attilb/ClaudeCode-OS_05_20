@@ -49,6 +49,15 @@ export let agentDefaultModel: string | undefined; // from agent.yaml
 export let agentObsidianConfig: { vault: string; folders: string[]; readOnly?: string[] } | undefined;
 export let agentSystemPrompt: string | undefined; // loaded from agents/{id}/CLAUDE.md
 export let agentMcpAllowlist: string[] | undefined; // from agent.yaml mcp_servers
+// Phase 3 Layer 1 — tool scoping. Set from agent.yaml allowed_tools / disallowed_tools.
+// Passed to the Agent SDK options when invoking the agent. Prevents Lucia-drift class
+// incidents (sub-agent bypassing scoped sources for comp work).
+export let agentAllowedTools: string[] | undefined;
+export let agentDisallowedTools: string[] | undefined;
+// Phase 3 Layer 2 — classifier hook before send. When true, the bot routes
+// agent replies through Gemini Flash for rule-based validation against
+// agents/<id>/validation-prompt.md before delivering to Dwight.
+export let agentValidationClassifier = false;
 
 export function setAgentOverrides(opts: {
   agentId: string;
@@ -58,6 +67,9 @@ export function setAgentOverrides(opts: {
   obsidian?: { vault: string; folders: string[]; readOnly?: string[] };
   systemPrompt?: string;
   mcpServers?: string[];
+  allowedTools?: string[];
+  disallowedTools?: string[];
+  validationClassifier?: boolean;
 }): void {
   AGENT_ID = opts.agentId;
   activeBotToken = opts.botToken;
@@ -66,6 +78,9 @@ export function setAgentOverrides(opts: {
   agentObsidianConfig = opts.obsidian;
   agentSystemPrompt = opts.systemPrompt;
   agentMcpAllowlist = opts.mcpServers;
+  agentAllowedTools = opts.allowedTools;
+  agentDisallowedTools = opts.disallowedTools;
+  agentValidationClassifier = !!opts.validationClassifier;
 }
 
 /** Update just the system prompt (CLAUDE.md content). Used by the

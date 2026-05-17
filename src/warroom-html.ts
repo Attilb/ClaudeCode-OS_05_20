@@ -536,6 +536,44 @@ export function getWarRoomHtml(token: string, chatId: string, warroomPort: numbe
     white-space: nowrap;
   }
 
+  /* ── Multi-peer room banner (push-to-talk mic lock) ── */
+  .room-banner {
+    margin-top: 8px;
+    padding: 8px 12px;
+    background: rgba(59,130,246,0.08);
+    border: 1px solid rgba(59,130,246,0.2);
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    color: #555;
+    font-family: 'JetBrains Mono', monospace;
+  }
+  .room-peers { flex: 1; }
+  .room-banner button {
+    padding: 6px 12px;
+    border-radius: 4px;
+    border: 1px solid;
+    background: transparent;
+    cursor: pointer;
+    font-size: 12px;
+    font-family: 'JetBrains Mono', monospace;
+  }
+  .room-banner .mic-take {
+    border-color: rgba(34,197,94,0.4);
+    color: #22c55e;
+    background: rgba(34,197,94,0.08);
+  }
+  .room-banner .mic-take:hover { background: rgba(34,197,94,0.15); }
+  .room-banner .mic-release {
+    border-color: rgba(239,68,68,0.4);
+    color: #ef4444;
+    background: rgba(239,68,68,0.08);
+  }
+  .room-banner .mic-release:hover { background: rgba(239,68,68,0.15); }
+
   /* ── Live mic waveform ── */
   .wave-wrap {
     flex: 1;
@@ -794,6 +832,7 @@ export function getWarRoomHtml(token: string, chatId: string, warroomPort: numbe
         </div>
         <div class="status-text" id="statusText">ready</div>
       </div>
+      <div id="room-banner" class="room-banner" style="display:none"></div>
     </div>
   </div>
 </div>
@@ -804,12 +843,125 @@ const CHAT_ID = ${jsChatId};
 const WARROOM_PORT = ${warroomPort};
 const API_BASE = window.location.origin;
 
+// Per-tab peer identifier so the multi-peer room manager can tell us
+// apart from other browsers (Nichole / OpenClaw / Dwight on a 2nd tab).
+// sessionStorage so a page refresh rejoins as the same peer; new tabs
+// generate a fresh id.
+var PEER_ID = (function() {
+  try {
+    var existing = sessionStorage.getItem('warroom_peer_id');
+    if (existing && /^[a-zA-Z0-9_-]{6,64}$/.test(existing)) return existing;
+  } catch(e) {}
+  var fresh = '';
+  if (window.crypto && window.crypto.getRandomValues) {
+    var arr = new Uint8Array(8); window.crypto.getRandomValues(arr);
+    fresh = Array.from(arr, function(b){ return ('0' + b.toString(16)).slice(-2); }).join('');
+  } else {
+    fresh = String(Math.random()).slice(2, 18);
+  }
+  try { sessionStorage.setItem('warroom_peer_id', fresh); } catch(e) {}
+  return fresh;
+})();
+
 // The dashboard /ws/warroom proxy enforces the same DASHBOARD_TOKEN gate
 // Hono uses for HTTP routes. The WS upgrade path can't read Authorization
 // headers cleanly across browsers, so we pass the token as a query param.
+// peerId is appended so the multi-peer room manager can route audio.
 function buildWsUrl() {
   return (window.location.protocol === 'https:' ? 'wss://' : 'ws://')
-    + window.location.host + '/ws/warroom?token=' + encodeURIComponent(TOKEN);
+    + window.location.host + '/ws/warroom?token=' + encodeURIComponent(TOKEN)
+    + '&peerId=' + encodeURIComponent(PEER_ID);
+}
+
+// Mic-lock state. Updated by pollRoomState() below; consulted by the
+// UI to render "Take Mic" vs "Release Mic" and to grey out the mic
+// indicator when this peer is in observer mode.
+var iHoldMic = true;
+var currentMicHolderName = null;
+var roomPollHandle = null;
+// Cursor for OpenClaw text-channel says. Polled with the room state.
+// Each new entry past the cursor is rendered as a transcript line.
+var lastOpenClawId = 0;
+
+function pollRoomState() {
+  fetch(API_BASE + '/api/warroom/room/state?token=' + encodeURIComponent(TOKEN)
+    + '&peerId=' + encodeURIComponent(PEER_ID)
+    + '&sinceOpenClawId=' + lastOpenClawId)
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (!d || !d.ok) return;
+      var wasHolder = iHoldMic;
+      iHoldMic = !!(d.myself && d.myself.isHolder);
+      currentMicHolderName = d.micHolderName || null;
+      renderRoomBanner(d);
+      // If mic was just taken from us, drop the recording state
+      if (wasHolder && !iHoldMic) {
+        var rec = document.getElementById('micBtn');
+        if (rec) rec.classList.remove('recording');
+      }
+      // Surface new OpenClaw says into the transcript.
+      if (d.openClaw && Array.isArray(d.openClaw.entries)) {
+        for (var i = 0; i < d.openClaw.entries.length; i++) {
+          var e = d.openClaw.entries[i];
+          addTranscriptEntry('OpenClaw', e.text, 'openclaw-dranos');
+        }
+        if (typeof d.openClaw.cursor === 'number') {
+          lastOpenClawId = d.openClaw.cursor;
+        }
+      }
+    })
+    .catch(function(){ /* ignore polling errors */ });
+}
+
+function startRoomPolling() {
+  if (roomPollHandle) return;
+  pollRoomState();
+  roomPollHandle = setInterval(pollRoomState, 2000);
+}
+
+function stopRoomPolling() {
+  if (!roomPollHandle) return;
+  clearInterval(roomPollHandle);
+  roomPollHandle = null;
+}
+
+function renderRoomBanner(state) {
+  var el = document.getElementById('room-banner');
+  if (!el) return;
+  var peers = (state && state.peers) || [];
+  if (peers.length <= 1) {
+    // Solo meeting — hide banner, normal UX
+    el.style.display = 'none';
+    return;
+  }
+  el.style.display = 'block';
+  var names = peers.map(function(p){
+    return (p.isHolder ? '🎙 ' : '') + p.identityName;
+  }).join(' · ');
+  var btnLabel = iHoldMic ? 'Release Mic' : 'Take Mic';
+  var btnClass = iHoldMic ? 'mic-release' : 'mic-take';
+  el.innerHTML = '<div class="room-peers">In room: ' + names + '</div>'
+    + '<button id="micLockBtn" class="' + btnClass + '" onclick="toggleMicLock()">'
+    + btnLabel + '</button>';
+}
+
+async function toggleMicLock() {
+  var path = iHoldMic ? '/api/warroom/room/mic/release' : '/api/warroom/room/mic/take';
+  try {
+    var r = await fetch(API_BASE + path + '?token=' + encodeURIComponent(TOKEN), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ peerId: PEER_ID }),
+    });
+    var d = await r.json();
+    if (!d || !d.ok) {
+      addTranscriptEntry('system', 'Mic toggle failed: ' + (d && d.error || 'unknown'));
+      return;
+    }
+    pollRoomState();
+  } catch (err) {
+    addTranscriptEntry('system', 'Mic toggle error: ' + (err && err.message || err));
+  }
 }
 
 let meetingActive = false;
@@ -1752,6 +1904,9 @@ async function toggleMeeting() {
         meetingActive = true;
         meetingStartTime = Date.now();
         transcriptEntryCount = 0;
+        // Start polling room state so a second peer (Nichole, OpenClaw)
+        // joining mid-meeting becomes visible immediately.
+        startRoomPolling();
         // Create meeting record in DB
         fetch(API_BASE + '/api/warroom/meeting/start?token=' + TOKEN, {
           method: 'POST',
@@ -1991,6 +2146,14 @@ async function toggleMeeting() {
     // End meeting
     clearConnectTimeout();
     meetingActive = false;
+    stopRoomPolling();
+    // Release the mic if we held it so the next peer in the room
+    // auto-inherits cleanly when we close.
+    fetch(API_BASE + '/api/warroom/room/mic/release?token=' + encodeURIComponent(TOKEN), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ peerId: PEER_ID }),
+    }).catch(function(){});
     // Persist meeting end to DB
     if (currentMeetingId) {
       fetch(API_BASE + '/api/warroom/meeting/end?token=' + TOKEN, {

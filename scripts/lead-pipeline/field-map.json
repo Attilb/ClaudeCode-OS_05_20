@@ -1,0 +1,76 @@
+{
+  "_comment": "Stride (GoHighLevel) custom-field ID mapping for Land Mule contacts. Discovered 2026-05-10 by inspecting a known DFF contact's customFields array. The ID is opaque to the API; we map friendly names → IDs here so downstream scripts can be readable. When new fields are added in Stride, append to this file.",
+  "stride_location_id": "2K1QUP1lE49osxC3uE2P",
+  "fields": {
+    "apn": {
+      "id": "ng1tUFgWAe1dTEHOFoHW",
+      "type": "string",
+      "description": "Assessor Parcel Number — primary dedup key for incoming leads",
+      "example": "07-11-31-7032-00390-0120"
+    },
+    "ref_code": {
+      "id": "kdLk3yQbC7fNxG7ZJWau",
+      "type": "string",
+      "description": "Internal reference code, mail-merge as <<RefCode>>",
+      "example": "LM-DFF-1676"
+    },
+    "county": {
+      "id": "1qPDsRZsrhdj3BAGlXqz",
+      "type": "string",
+      "description": "County name (with the word 'County' included)",
+      "example": "Flagler County"
+    },
+    "state": {
+      "id": "8FVh6sqVdhAJjgIffpVa",
+      "type": "string",
+      "description": "Two-letter state code",
+      "example": "FL"
+    },
+    "acreage": {
+      "id": "Jd10weeTn2wQAtsoB7qR",
+      "type": "number",
+      "description": "Parcel size in acres",
+      "example": "0.23"
+    },
+    "property_address": {
+      "id": "3Zp3DQzTuHFeu8fXmCxZ",
+      "type": "string",
+      "description": "Full property street address",
+      "example": "12 RUSSKIN LN PALM COAST FL 32164"
+    },
+    "property_city": {
+      "id": "raytT5UXuwR9N63QjQmu",
+      "type": "string",
+      "example": "PALM COAST"
+    },
+    "property_zip": {
+      "id": "JBRFKbe7841sDHdjA31v",
+      "type": "string",
+      "example": "32164"
+    },
+    "phone_secondary": {
+      "id": "iozP9XVx4CgVo4FNwn5Z",
+      "type": "string",
+      "description": "Second phone number (primary phone goes on contact.phone). Populated during skip trace.",
+      "example": "+16143508145"
+    },
+    "phone_primary_skip_traced": {
+      "id": "iScavluznvmYmosA2bTx",
+      "type": "string",
+      "description": "Primary phone number, populated during skip trace. Mirror also goes to contact.phone for messaging.",
+      "example": "+19034131899"
+    },
+    "_unknowns_for_phase_3": {
+      "RmRPBJd3vaIG25N7vpzh": "20800 (some price — investigate when used by content/comms)",
+      "7mvUipu1ehAxzcrSo0DA": "52000 (some price — comp value?)",
+      "FzG0Lync2rDj1z7oW4Tx": "226086.96 (assessed value?)",
+      "HZWBA154hHVn3iBjs5Rn": "'40%' (offer ratio?)",
+      "s1b4s06sUCp4jxTOiIL8": "31200 (some price — sell-to-price?)",
+      "jxlHWFW9gq0M1zlQ6nEi": "'2026-05-16' (some date)"
+    }
+  },
+  "tags_used": {
+    "incoming_lead": "Tag every imported lead with 'created-by-dranos-os' (auto via stride.sh create-contact) plus 'incoming-lead' plus '<batch-name>' (e.g. 'dff-batch-2026-05-10')",
+    "dnc_recognized": ["dnc", "DNC", "not-interested", "stop-replied", "opt-out"]
+  }
+}

@@ -1,0 +1,307 @@
+LIA Comping Workflow — v1.0
+Source: Rylan Loader, Land Insights Co-founder, "The Only Comping Video You'll Ever Need" (YouTube
+FlJjl4VYimk , 1h 2m, 12k words) Built: 2026-05-07 by Dranos for Dwight @ The Land Mule Authorized:
+Dwight Telegram 2026-05-07 ("create the LIA workflow") Apply to: Every comp going forward — paired
+with Deal Flip Formula method (separate runbook)
+
+
+
+
+0. Why This Document Exists
+
+Up until now we've been comping inconsistently. The DFF Batch 3 SMS campaign sent blind 40% offers
+without comps. Per Comp-Every-Yes Rule (Dwight 2026-05-01 msg 19601), every Yes / counter / auto-PDF
+recipient now requires a real comp before Nichole replies. This is one of two methods we'll run on every
+property — the LIA method uses the Land Insights Native Comping Tool. The other (Deal Flip Formula /
+Alex Meneo) is the multi-builder/buyer area-search method documented separately.
+
+
+
+
+1. The Core Hypothesis — LOWER QUARTILE, NOT AVERAGE
+
+Rylan's central thesis: land flippers sell in the lower quartile of comps, never the average.
+
+           Bell Curve of comps for a 10-acre parcel
+
+           Frequency
+              │
+              │            ╭───╮
+              │          ╭─╯   ╰─╮
+              │        ╭─╯       ╰─╮
+              │      ╭─╯           ╰─╮
+              │    ╭─╯               ╰─╮
+              │ ╭─╯                    ╰─╮
+              ├──┴───────┬───────┬───────┴──┴──→            $/acre
+            $5K    →   $7K ← →$10K      $15K
+            LOW       ★         AVG     HIGH
+                      │
+                      └─── COMP HERE
+                           (lower quartile)
+
+
+Why: - We are land flippers. Our job is to sell fast. - Pricing at the average means competing with retail
+patient sellers. - Pricing at the lower quartile means we own the bottom of the market and clear inventory in
+days, not months. - We make our money on the buy, not the sell.
+The exception: premium feature properties (waterfront, livable structure, ready-to-build with utilities) can
+lean higher. Bare land = lower quartile, period.
+
+
+
+                                                     1/7
+2. The 8-Step Comping Workflow
+
+  LIA Comping Workflow Flowchart
+Visual reference — 8 stages, color-coded by node role. Render source: comp-LIA-flowchart.dot
+(Graphviz). Re-render: dot -Tpng comp-LIA-flowchart.dot -o comp-LIA-flowchart.png .
+
+
+Plain-English step-by-step
+
+STEP 1 — Portfolio Check - Open the parcel in Land Insights → click owner name - See all parcels owned
+by that person/LLC - Find their home/mailing address; never offer on that one - For other parcels owned: -
+Adjacent + no road access on the others? → They MUST bundle. Comp the total acreage as one parcel,
+offer the bundle. - Adjacent + each has its own road frontage? → Comp & offer SEPARATELY. 10 acres
+sells higher PPA than 20 acres. - Different area? → Standalone. Optional: include the other as a "fallback"
+offer if first one declines.
+STEP 2 — Due Diligence Overlay - Activate "All hazards" + "Standard due diligence" data layers - Scan
+for red flags: - Flood zones (FEMA AE/A → big deal; X → minor) - Wetlands percentage (>50% = lean low;
+100% = often unbuildable) - Active mortgage (note amount — your offer must clear it for the seller to walk
+away with money) - Transmission lines (cosmetic ugly, lowers value modestly; small distribution lines are
+fine) - Slope — switch to 3D view ( Ctrl + drag on the map). If valley/cliff, you need slope-matching
+comps.
+STEP 3 — Buildability Check - Turn on the soil layer - Hover the parcel; LIA shows: water-table depth,
+drainage class, flooding expected?, bedrock depth, standing water? - The single most reliable
+buildability test: Are there existing houses on the same soil layer nearby? If yes → buildable. If no →
+caution + perk-test contingency before buying. - Texas-specific: not septic-limited. Instead, check well
+records ("can I get water?").
+STEP 4 — Comp Report - Click Comp Report while parcel is selected - Default acreage band = ±20% of
+subject; default time range = 1 year sold - Marker legend: -  🟢
+                                                              Green = SOLD (most important — actual
+market) - 🔵  Blue = ACTIVE LISTING (must beat to compete) -        🩷
+                                                                  Pink = PENDING / UNDER
+CONTRACT (price discovery, but not yet closed) -     ⬜ No thumbnail = MLS data error, IGNORE - If
+comps are sparse, expand time range: 1yr → 2yr → 3yr; expand acreage band
+STEP 5 — Filter Comps - IGNORE every comp with no thumbnail (MLS data dirty) - Click thumbnails to
+see MLS photos + description; reject if disqualifying: - Has structure/house when subject is bare -
+Waterfront when subject isn't (or vice versa) - Cleared when subject is timbered (or vice versa) - Flat when
+subject is steep (or vice versa) - PREFER comps that are physically closer over comps in the same county
+but further away - Cross-county comps are valid when distance is shorter
+STEP 6 — Find Lower-Quartile Price - Identify the LOWEST comparable sold comp ($/acre) - Identify
+every active LISTING in the area — we must price below them to win attention - "If we list at $X/acre, will
+buyers actually click?" — that's the test - Pick a $/acre that: - Sits in the lower 25% of sold-comp
+distribution - Beats every active listing on the market (or all but one outlier) - Conservative beats cute. Don't
+price the dream — price the clear-out.
+
+
+
+                                                      2/7
+STEP 7 — Calculate Value (LIA) - In the comp list, click a comp at your target $/acre - LIA auto-calculates:
+target $/acre × subject acreage = property value - Save to LIA notes (auto-persists)
+STEP 8 — Generate Low + High Offer - Run the subdivide arbitrage test if parcel > 20 acres: - Re-run
+comp report at sub-parcel acreage band (e.g., 10-20 acres if subject is 60 acres ÷ 3) - Compare as-is value
+vs (subdivided $/acre × 3 lots) - If subdivided > as-is + $200K, consider seller-finance subdivision strategy -
+Calculate offer range: - HIGH offer = max you'll pay - Subtract: closing costs ($2-3K), commissions, $30K
+minimum margin - Floor for double-close = even tighter (need spread to assign at) - LOW offer = great-deal
+entry point (where you actually want to land) - Hand to salesperson as a RANGE, not a single number -
+Salesperson can negotiate from LOW to HIGH without escalation - Above HIGH = back to comp manager
+for re-evaluation
+
+
+
+
+3. State-Specific Rules
+
+ State                      Rule                                                             Source
+
+ NC                         Minor subdivision allowed if all resulting lots stay ≥10 acres   Rylan transcript
+
+ TX                         Non-disclosure state; comps still work via LIA                   Rylan transcript
+
+ TX                         Septic ≠ the limit; well availability is                         Rylan transcript
+
+ OK                         Subdivide possible; verify county-specific                       Rylan transcript
+
+ SC                         Double-close ILLEGAL — must close on title before resale         Rylan transcript
+
+ NC, FL, AZ, CO, WI         Double-close legal (varies; verify each deal)                    Rylan transcript
+
+Always verify state-by-state before relying on double-close in your offer math.
+
+
+
+
+4. Special Strategies
+
+A. Subdivide Arbitrage (large parcels)
+
+   Test on every parcel >20 acres
+   If subdivided value > as-is value + $200K → opportunity
+   Strategy options: 1. Cash buy + flip subdivided (capital intensive) 2. Seller-finance + subdivide while
+   paying (preferred per Rylan)
+         Offer ~70-80% of as-is value
+         10% down, 5-year payoff
+         Power of attorney clause for subdividing during note
+         Sell sub-lots, pay off note early
+
+
+
+
+                                                             3/7
+B. Entitlement Strategy (urban-edge / metro acreage)
+
+  For large parcels in metro markets near subdivision build-outs
+  Don't comp the LAND — comp the HOMES being built
+  Steps: 1. Find the recent newly-built homes nearby 2. Determine average new-build sale price (e.g.,
+  $600K) 3. Builder pays 10-20% of final home value for the lot
+     10% conservative = $60K/lot
+     20% aggressive = $120K/lot 4. Calculate buildable lots (typical: 0.25 acre lots = 4 lots/acre, minus
+     ~30% for roads/setbacks) 5. Land value to builder = lots × ($60K to $120K) 6. Your offer to seller =
+     land-value-to-builder MINUS entitler's profit margin
+  Don't actually do entitlement deals yourself. Flip to a local entitler.
+
+
+C. Waterfront / Lakefront
+
+  Standard land comps may not exist
+  Look for SOLD WATERFRONT comps (filter aggressively)
+  Fall back to builder model on house values × 10-20% premium
+  Consult a local realtor for confirmation — the deal is too big to guess
+
+
+D. Bad Market Tells (skip these)
+
+  Lehigh Acres FL (and similar oversaturated infill markets) — too many wholesalers, $1-2K margins,
+  broken business model
+  Use LIA's Market Research tool to find rural-acreage markets with real demand and lower competition
+  Rylan: "I'd rather flip an 80-acre piece in a really good market for a $150K margin than do 75 Lehigh
+  deals for $2K each."
+
+
+
+
+                                                   4/7
+5. Red Flag Reference Card
+
+ Red Flag                        Severity   Adjustment
+
+ Active mortgage > our offer     High       Walk away, OR buy out at par
+
+ Wetlands >50%                   High       Cut value 30-50%, perk-test before close
+
+ FEMA flood zone (AE/A)          Med        Cut value 15-25%
+
+ Owner lives next door           Med        Double-close risk; lead with rapport
+
+ Owner bought recently at high   Med        Lower offer feels insulting; lead with "what would make this a yes for
+ $                                          you?"
+
+ Wholesaler-saturated infill     High       Walk away; better markets exist
+
+ Slope >25%                      Med        Need slope-matching comps; lower value
+
+ No road access                  High       Must bundle with adjacent owned parcel
+
+ No MLS thumbnail                n/a        IGNORE that comp entirely
+
+
+
+
+6. Profit Margin Floor
+
+Rylan's bar (we adopt): $30K minimum profit margin per deal.
+If after closing costs + commissions + holding the deal can't clear $30K → walk. There are too many better
+deals to spend time on a $5K-margin grind.
+The Land Mule margin tier (Comp-Every-Yes Rule, locked 2026-05-01): - Sub $30K deal value → $5K
+min margin - $30K-$100K → $10K min margin - $100K-$500K → $15K min margin - $500K+ → $30K+ min
+margin
+
+
+
+
+7. Workflow Outputs (per comped property)
+
+For every comp run, save to a structured note (next: build a Stride custom-field schema or worksheet
+template):
+
+
+```LEAH COMP WORKSHEET — [LM-XXX-YYYY]
+[Owner Name]
+Subject parcel: [Acreage] acres @ [APN] Address: [Street, City, County, State, ZIP] Owner location: [in-
+county / out-of-state / next-door]
+
+
+
+                                                      5/7
+PORTFOLIO: [list other parcels owned by owner; flag adjacent + bundle vs individual]
+DUE DILIGENCE: Flood zone: [%] in AE/A Wetlands: [%] Soil: [class — buildable? perk risk?] Slope: [flat /
+mild / steep / 3D-screenshot path] Mortgage: [$amount, maturity year] Power lines: [none / distribution /
+transmission]
+COMPS: Time range used: [1yr / 2yr / 3yr] Acreage band: [low - high] Sold comps used: [list with $/acre,
+distance, why-comparable] Active listings: [list with $/acre — must beat] Pending: [list with $/acre]
+Rejected: [no-thumbnail count + disqualified-feature count]
+VALUATION: Lower-quartile $/acre: $X.XX Subject value at LQ: $XXX,XXX Subdivide arb tested?: [yes/no —
+outcome]
+OFFER RANGE: LOW (entry point): $XXX,XXX (X% of value) HIGH (max-pay): $XXX,XXX (X% of value)
+Margin at HIGH: $XX,XXX after closing/commissions Double-close?: [yes/no — state-rule + owner-location
+reasoning]
+NOTES: [Any seller-specific cues, recent sale history, mortgage gotchas, market trend notes]
+DECISION: [ ] Send PDF at LOW offer [ ] Hand to Nichole with RANGE for negotiation [ ] Walk — margin
+floor not clearable [ ] Re-comp via DFF (Alex Meneo) method for cross-validation
+```
+
+
+
+
+8. When To Use This Method
+
+✅ Use LIA on EVERY comp going forward. No exceptions, regardless of size, market, or campaign
+source.
+✅ Pair with the Deal Flip Formula method on every comp — both methods, every property, per Dwight
+2026-05-07.
+⚠️ Do NOT skip the LIA comp even if DFF (multi-builder/buyer) gives you a number you like. Two-method
+cross-check is the rule.
+
+
+
+
+9. Document Lifecycle
+
+  Field                                  Value
+
+  Last verified against Rylan video      2026-05-07
+
+  Last verified against current LIA UI   2026-05-07 (planned next session — Dranos to walk through it live)
+
+  Companion runbook                      COMP-WORKFLOW-DEAL-FLIP-FORMULA-v1.0.md (next to build)
+
+  Per-lead worksheet template            §7 above; promote to Stride custom field block when worksheet stabilizes
+
+  Re-audit cadence                       Every 60 days OR when Rylan/LIA team publishes a new comping video
+
+
+
+
+                                                         6/7
+10. Open Items
+
+  [ ] Walk through LIA UI live with Dwight to verify §2 step-by-step matches current tool (UI may have
+  shifted since the video)
+  [ ] Build companion DFF (Alex Meneo) workflow runbook — multi-builder/buyer Zillow/Redfin area-
+  search method
+  [ ] Apply both methods to Daniel Plesac (no PDF yet — first one will be the comped offer)
+  [ ] Backfill both methods on DFF Batch 3 warm leads who already received blind 40% PDFs:
+  [ ] Ramy Dahdal (LM-DFF-XXXX, 5 Kaufman Pl 32164, 0.23ac)
+  [ ] Kevin S Mcdonagh (LM-DFF-XXXX, 43 Postman Ln 32164, 0.24ac, countered "$120K")
+  [ ] Wing Kwok Ma & Chu Lai (LM-DFF-XXXX, 86 Lynbrook Dr 32137, 0.30ac, DPX)
+  [ ] Lucia Barrera (LM-DFF-XXXX, 19 Ferngate Ln 32137, 0.24ac — STRONGEST)
+  [ ] Plus the rest of the 23 priority responders
+  [ ] Decide schema for storing comp worksheets — Stride custom field block vs separate Google Sheet
+  vs markdown file per lead
+
+
+
+
+                                                    7/7
+The LIA Comping Workflow · Companion Flowchart · Source: Rylan Loader · Built by Dranos for The Land Mule
+

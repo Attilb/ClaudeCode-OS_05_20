@@ -9,6 +9,25 @@ import { promisify } from 'util';
 
 import { logger } from './logger.js';
 import { readEnvFile } from './env.js';
+import { AGENT_ID } from './config.js';
+
+// Map agent_id → env var prefix. Mirrors the bot-token convention so each
+// agent's voice can be overridden via <PREFIX>_ELEVENLABS_VOICE_ID in .env.
+// Falls back to the global ELEVENLABS_VOICE_ID if no override is set.
+const AGENT_VOICE_PREFIX: Record<string, string> = {
+  main: 'MAIN',
+  comms: 'COMMS',
+  content: 'CONTENT',
+  ops: 'OPS',
+  research: 'RESEARCH',
+  'code-builder': 'CODEBUILDER',
+  'buyer-builder-comping': 'COMPING',
+};
+
+function resolveElevenLabsVoiceId(env: Record<string, string>): string {
+  const prefix = AGENT_VOICE_PREFIX[AGENT_ID] || AGENT_ID.toUpperCase().replace(/-/g, '_');
+  return env[`${prefix}_ELEVENLABS_VOICE_ID`] || env.ELEVENLABS_VOICE_ID || '';
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -281,9 +300,25 @@ export async function transcribeAudio(filePath: string): Promise<string> {
  * Convert text to speech using ElevenLabs and return the audio as a Buffer.
  */
 async function synthesizeSpeechElevenLabs(text: string): Promise<Buffer> {
-  const env = readEnvFile(['ELEVENLABS_API_KEY', 'ELEVENLABS_VOICE_ID']);
+  // Read both global + every agent-specific override so resolveElevenLabsVoiceId
+  // can pick the right one based on AGENT_ID at runtime.
+  const env = readEnvFile([
+    'ELEVENLABS_API_KEY',
+    'ELEVENLABS_VOICE_ID',
+    'MAIN_ELEVENLABS_VOICE_ID',
+    'COMMS_ELEVENLABS_VOICE_ID',
+    'CONTENT_ELEVENLABS_VOICE_ID',
+    'OPS_ELEVENLABS_VOICE_ID',
+    'RESEARCH_ELEVENLABS_VOICE_ID',
+    'CODEBUILDER_ELEVENLABS_VOICE_ID',
+    'COMPING_ELEVENLABS_VOICE_ID',
+  ]);
   const apiKey = env.ELEVENLABS_API_KEY;
-  const voiceId = env.ELEVENLABS_VOICE_ID;
+  const voiceId = resolveElevenLabsVoiceId(env);
+
+  // TEMP diagnostic — proves which agent resolves to which voice ID at runtime.
+  // Remove after voice routing is verified.
+  logger.info({ agentId: AGENT_ID, voiceId }, 'TTS resolved voice');
 
   if (!apiKey) throw new Error('ELEVENLABS_API_KEY not set');
   if (!voiceId) throw new Error('ELEVENLABS_VOICE_ID not set');

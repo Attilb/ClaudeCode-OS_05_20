@@ -37,11 +37,47 @@ export function startChatStream() {
     return ret;
   };
 
+  // Exponential backoff for SSE reconnects. Starts at 1s, doubles up to 30s.
+  // EventSource's built-in retry doesn't notify us, so we explicitly close
+  // on error and reopen with backoff. When we reconnect, fire a synthetic
+  // 'reconnected' event so subscribers (Chat page) can reload history from
+  // the DB and recover anything that landed during the disconnect.
+  let reconnectDelay = 1000;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let wasConnected = false;
+
+  function scheduleReconnect() {
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      open();
+      reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
+    }, reconnectDelay);
+  }
+
   function open() {
-    if (es) return;
+    if (es) {
+      try { es.close(); } catch { /* noop */ }
+      es = null;
+    }
     es = new EventSource(tokenizedSseUrl('/api/chat/stream'));
-    es.onopen = () => { chatStreamConnected.value = true; };
-    es.onerror = () => { chatStreamConnected.value = false; };
+    es.onopen = () => {
+      chatStreamConnected.value = true;
+      const wasReconnect = wasConnected;
+      wasConnected = true;
+      reconnectDelay = 1000;
+      if (wasReconnect) {
+        // Tell subscribers to backfill from the DB.
+        for (const l of listeners) {
+          try { l('reconnected', {}); } catch (err) { console.error('chat listener', err); }
+        }
+      }
+    };
+    es.onerror = () => {
+      chatStreamConnected.value = false;
+      if (es) { try { es.close(); } catch { /* noop */ } es = null; }
+      scheduleReconnect();
+    };
 
     const dispatch = (eventName: string) => (ev: MessageEvent) => {
       let data: any;
@@ -64,6 +100,18 @@ export function startChatStream() {
   }
 
   open();
+
+  // Reload history when the page comes back from sleep / tab regains focus.
+  // Browsers often suspend SSE in background tabs without notifying us, so
+  // the visibility transition is a more reliable signal than waiting for
+  // the next onerror tick.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && wasConnected) {
+      for (const l of listeners) {
+        try { l('reconnected', {}); } catch (err) { console.error('chat listener', err); }
+      }
+    }
+  });
 }
 
 // When the user navigates onto /chat, clear the unread count.

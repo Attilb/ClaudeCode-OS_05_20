@@ -160,6 +160,20 @@ function createSchema(database: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_convo_log_chat ON conversation_log(chat_id, created_at DESC);
 
+    -- Direct human-to-human messages (e.g. Dwight ↔ Nichole). No agent in
+    -- the loop; just text passed between identities. Sender/recipient are
+    -- dashboard identities (resolved from token via dashboard-tokens.json).
+    CREATE TABLE IF NOT EXISTS peer_messages (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      from_id      TEXT NOT NULL,
+      from_name    TEXT NOT NULL,
+      to_id        TEXT NOT NULL,
+      content      TEXT NOT NULL,
+      created_at   INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_peer_pair ON peer_messages(from_id, to_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_peer_recipient ON peer_messages(to_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS token_usage (
       id              INTEGER PRIMARY KEY AUTOINCREMENT,
       chat_id         TEXT NOT NULL,
@@ -1466,6 +1480,46 @@ export interface ConversationTurn {
   role: string;
   content: string;
   created_at: number;
+}
+
+// ── Peer (human-to-human) messages ─────────────────────────────────────
+
+export interface PeerMessage {
+  id: number;
+  from_id: string;
+  from_name: string;
+  to_id: string;
+  content: string;
+  created_at: number;
+}
+
+export function insertPeerMessage(
+  fromId: string,
+  fromName: string,
+  toId: string,
+  content: string,
+): PeerMessage {
+  const now = Math.floor(Date.now() / 1000);
+  const info = db.prepare(
+    `INSERT INTO peer_messages (from_id, from_name, to_id, content, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(fromId, fromName, toId, content, now);
+  return {
+    id: info.lastInsertRowid as number,
+    from_id: fromId, from_name: fromName, to_id: toId,
+    content, created_at: now,
+  };
+}
+
+// Conversation between two identities: messages where (from=A,to=B) OR (from=B,to=A).
+// Returns oldest-first so the chat UI can render directly (newest at bottom).
+export function getPeerConversation(idA: string, idB: string, limit = 200): PeerMessage[] {
+  const rows = db.prepare(
+    `SELECT * FROM peer_messages
+     WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)
+     ORDER BY id DESC LIMIT ?`,
+  ).all(idA, idB, idB, idA, limit) as PeerMessage[];
+  return rows.reverse();
 }
 
 export function logConversationTurn(

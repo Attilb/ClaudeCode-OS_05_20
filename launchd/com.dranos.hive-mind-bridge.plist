@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Dranos OS Hive Mind to OpenClaw spine.db bridge.
+  Runs every 60 seconds. Read-only sync FROM claudeclaw.db hive_mind INTO spine.db spine_events.
+  Watermark stored in claudeclaw.db.bridge_state. Idempotent.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.dranos.hive-mind-bridge</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PROJECT_DIR__/scripts/hive-mind-bridge.sh</string>
+    <string>sync</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__PROJECT_DIR__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>__HOME__</string>
+    <key>PROJECT_ROOT</key>
+    <string>__PROJECT_DIR__</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>60</integer>
+  <key>StandardOutPath</key>
+  <string>__PROJECT_DIR__/logs/hive-mind-bridge.log</string>
+  <key>StandardErrorPath</key>
+  <string>__PROJECT_DIR__/logs/hive-mind-bridge.log</string>
+</dict>
+</plist>

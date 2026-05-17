@@ -6,13 +6,13 @@
   },
   "research": {
     "voice_id": "bf991597-6c13-47e4-8411-91ec2de5c466",
-    "gemini_voice": "Kore",
-    "name": "Kore / American Female (firm, analytical)"
+    "gemini_voice": "Achernar",
+    "name": "Achernar / Soft (matches Harry Australian baritone, calm analytical)"
   },
   "comms": {
     "voice_id": "c2ac25f9-ecc4-4f56-9095-651354df60c0",
-    "gemini_voice": "Aoede",
-    "name": "Aoede / American Male (breezy, warm)"
+    "gemini_voice": "Algenib",
+    "name": "Algenib / Gravelly (matches Texas Southern Austin Knox)"
   },
   "content": {
     "voice_id": "a01c369f-6d2d-4185-bc20-b32c225eab70",
@@ -21,7 +21,17 @@
   },
   "ops": {
     "voice_id": "2ee87190-8f84-4925-97da-e52547f9462c",
-    "gemini_voice": "Alnilam",
-    "name": "Alnilam / American Male (firm, direct)"
+    "gemini_voice": "Achird",
+    "name": "Achird / Friendly (matches Tom Australian conversational)"
+  },
+  "code-builder": {
+    "voice_id": "",
+    "gemini_voice": "Callirrhoe",
+    "name": "Callirrhoe / Easy-going (surfer-dude register, dev work)"
+  },
+  "buyer-builder-comping": {
+    "voice_id": "",
+    "gemini_voice": "Achernar",
+    "name": "Achernar / Soft (deep-analysis register, paired with research)"
   }
 }

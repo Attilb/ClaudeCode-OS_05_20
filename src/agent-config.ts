@@ -45,6 +45,19 @@ export interface AgentConfig {
    *  Overrides the defaults in warroom-tool-policy.ts. Unset = use
    *  defaults. */
   warroomTools?: string[];
+  /** Phase 3 Enforcement Layer 1 — tool scoping. When set, only these
+   *  tools are available to the agent. Use for hard whitelists. */
+  allowedTools?: string[];
+  /** Phase 3 Enforcement Layer 1 — tool scoping. When set, these tools
+   *  are blocked. Use for blocklists (e.g. block WebSearch + WebFetch
+   *  for comping agents to prevent Lucia drift / Perplexity substitution). */
+  disallowedTools?: string[];
+  /** Phase 3 Enforcement Layer 2 — classifier hook before send. When true,
+   *  the agent's reply is validated by Gemini Flash against the rules in
+   *  agents/<id>/validation-prompt.md before being sent to Dwight. On fail,
+   *  the reply is prefixed with a ⚠️ warning and the violations are logged
+   *  to hive_mind. */
+  validationClassifier?: boolean;
   obsidian?: {
     vault: string;
     folders: string[];
@@ -136,6 +149,12 @@ export function loadAgentConfig(agentId: string): AgentConfig {
   const meetVoiceId = typeof raw['meet_voice_id'] === 'string' ? (raw['meet_voice_id'] as string) : undefined;
   const meetBotName = typeof raw['meet_bot_name'] === 'string' ? (raw['meet_bot_name'] as string) : undefined;
 
+  // Phase 3 Enforcement Layer 1 — tool scoping for Lucia-drift prevention.
+  const allowedTools = Array.isArray(raw['allowed_tools']) ? (raw['allowed_tools'] as string[]) : undefined;
+  const disallowedTools = Array.isArray(raw['disallowed_tools']) ? (raw['disallowed_tools'] as string[]) : undefined;
+  // Phase 3 Enforcement Layer 2 — classifier hook before send.
+  const validationClassifier = raw['validation_classifier'] === true;
+
   return {
     name,
     description,
@@ -144,6 +163,9 @@ export function loadAgentConfig(agentId: string): AgentConfig {
     model,
     mcpServers,
     warroomTools,
+    allowedTools,
+    disallowedTools,
+    validationClassifier,
     obsidian,
     meetVoiceId,
     meetBotName,
@@ -244,15 +266,40 @@ export function listAllAgents(): Array<{
 export function refreshWarRoomRoster(): void {
   try {
     const ids = ['main', ...listAgentIds().filter((id) => id !== 'main')];
-    const roster = ids.map((id) => {
+    const agentRoster = ids.map((id) => {
       try {
-        if (id === 'main') return { id: 'main', name: 'Main', description: 'General ops and triage' };
+        if (id === 'main') return { id: 'main', name: 'Main', description: 'General ops and triage', type: 'agent' };
         const cfg = loadAgentConfig(id);
-        return { id, name: cfg.name || id, description: cfg.description || '' };
+        return { id, name: cfg.name || id, description: cfg.description || '', type: 'agent' };
       } catch {
-        return { id, name: id, description: '' };
+        return { id, name: id, description: '', type: 'agent' };
       }
     });
+
+    // Append humans + external participants from CLAUDECLAW_CONFIG/warroom-humans.json
+    // if present. Lets you put Dwight, Nichole, OpenClaw etc. in the war room
+    // alongside the AI agents — with their own avatars in warroom/avatars/<id>.png.
+    let extras: Array<{ id: string; name: string; description: string; type: string }> = [];
+    try {
+      const humansPath = path.join(CLAUDECLAW_CONFIG, 'warroom-humans.json');
+      if (fs.existsSync(humansPath)) {
+        const raw = JSON.parse(fs.readFileSync(humansPath, 'utf-8')) as Array<Record<string, unknown>>;
+        if (Array.isArray(raw)) {
+          extras = raw
+            .filter((e) => typeof e.id === 'string' && typeof e.name === 'string')
+            .map((e) => ({
+              id: String(e.id),
+              name: String(e.name),
+              description: typeof e.description === 'string' ? e.description : '',
+              type: typeof e.type === 'string' ? String(e.type) : 'human',
+            }));
+        }
+      }
+    } catch {
+      // If the humans file is malformed, ignore — the agent roster still goes through.
+    }
+
+    const roster = [...agentRoster, ...extras];
     fs.writeFileSync(WARROOM_ROSTER_PATH, JSON.stringify(roster, null, 2));
   } catch {
     // Non-fatal. Voice stack falls back to the built-in default roster
