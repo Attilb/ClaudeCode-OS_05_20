@@ -183,6 +183,14 @@ async function main(): Promise<void> {
 
   const bot = createBot();
 
+  // Sub-agents expose a local IPC server so the main dashboard can route
+  // chat messages to their live session instead of spawning a fresh one.
+  if (AGENT_ID !== 'main') {
+    const { startAgentIpcServer } = await import('./agent-ipc.js');
+    const { processIpcMessage } = await import('./bot.js');
+    startAgentIpcServer(AGENT_ID, processIpcMessage);
+  }
+
   // Dashboard only runs in the main bot process
   if (AGENT_ID === 'main') {
     startDashboard(bot.api);

@@ -407,6 +407,15 @@ function createSchema(database: Database.Database): void {
       total_cost  REAL NOT NULL DEFAULT 0,
       created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
     );
+
+    -- Agent IPC: each sub-agent registers its local HTTP port here so the
+    -- main dashboard can proxy chat messages to its live running session.
+    CREATE TABLE IF NOT EXISTS agent_ipc_ports (
+      agent_id   TEXT PRIMARY KEY,
+      port       INTEGER NOT NULL,
+      pid        INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+    );
   `);
 }
 
@@ -3020,6 +3029,27 @@ export function getRecentlySuggestedSplits(daysBack = 30): Array<{ from_agent: s
     `SELECT from_agent, suggested_id FROM agent_suggestions
      WHERE created_at > strftime('%s','now') - (? * 86400)`,
   ).all(daysBack) as Array<{ from_agent: string; suggested_id: string }>;
+}
+
+// ── Agent IPC port registry ───────────────────────────────────────────
+
+export function registerIpcPort(agentId: string, port: number, pid: number): void {
+  db.prepare(
+    `INSERT INTO agent_ipc_ports (agent_id, port, pid, updated_at)
+     VALUES (?, ?, ?, strftime('%s','now'))
+     ON CONFLICT(agent_id) DO UPDATE SET port=excluded.port, pid=excluded.pid, updated_at=excluded.updated_at`,
+  ).run(agentId, port, pid);
+}
+
+export function lookupIpcPort(agentId: string): number | null {
+  const row = db.prepare(
+    `SELECT port FROM agent_ipc_ports WHERE agent_id = ?`,
+  ).get(agentId) as { port: number } | undefined;
+  return row?.port ?? null;
+}
+
+export function unregisterIpcPort(agentId: string): void {
+  db.prepare(`DELETE FROM agent_ipc_ports WHERE agent_id = ?`).run(agentId);
 }
 
 /** Hard cap on retained versions per (agent, kind) so the table doesn't

@@ -421,11 +421,13 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
       return c.html(getDashboardHtml(DASHBOARD_TOKEN, chatId, WARROOM_ENABLED));
     }
     // SPA shell. Read fresh on each request so dev rebuilds appear
-    // without restart. The frontend reads ?token= and ?chatId= from
-    // window.location, falling back to sessionStorage. Serving this
-    // unauthenticated means a token-stripped URL still loads the app
-    // instead of showing raw 401 JSON.
-    const html = fs.readFileSync(newDashboardIndex, 'utf-8');
+    // without restart. Inject token/chatId into sessionStorage via a
+    // bootstrap script so the app works without ?token= in the URL
+    // (Cloudflare Access handles the real auth layer).
+    let html = fs.readFileSync(newDashboardIndex, 'utf-8');
+    const resolvedChatId = chatId || c.req.query('chatId') || '';
+    const bootstrap = `<script>try{sessionStorage.setItem('claudeclaw.token',${JSON.stringify(DASHBOARD_TOKEN)});${resolvedChatId ? `sessionStorage.setItem('claudeclaw.chatId',${JSON.stringify(resolvedChatId)});` : ''}}catch(e){}</script>`;
+    html = html.replace('</head>', bootstrap + '</head>');
     return c.html(html);
   });
 
@@ -681,7 +683,7 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     const ids = ['main', ...listAgentIds().filter((id) => id !== 'main')];
     const agents = ids.map((id) => {
       try {
-        if (id === 'main') return { id: 'main', name: 'Main', description: 'General ops and triage' };
+        if (id === 'main') return { id: 'main', name: 'Jarvis AI', description: 'General ops and triage' };
         const cfg = loadAgentConfig(id);
         return { id, name: cfg.name || id, description: cfg.description || '' };
       } catch {
@@ -1945,7 +1947,7 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
     }
     const mainStats = getAgentTokenStats('main');
     const allAgents = [
-      { id: 'main', name: 'Main', description: 'Primary ClaudeClaw bot', model: getMainModelOverride() ?? 'claude-opus-4-6', running: mainRunning, todayTurns: mainStats.todayTurns, todayCost: mainStats.todayCost, avatar_etag: avatarEtagForId('main') },
+      { id: 'main', name: 'Jarvis AI', description: 'Primary ClaudeClaw bot', model: getMainModelOverride() ?? 'claude-opus-4-6', running: mainRunning, todayTurns: mainStats.todayTurns, todayCost: mainStats.todayCost, avatar_etag: avatarEtagForId('main') },
       ...agents,
     ];
 
@@ -2954,7 +2956,7 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
   // Send message from dashboard
   app.post('/api/chat/send', async (c) => {
     if (!botApi) return c.json({ error: 'Bot API not available' }, 503);
-    const body = await c.req.json<{ message?: string }>();
+    const body = await c.req.json<{ message?: string; agentId?: string }>();
     const message = body?.message?.trim();
     if (!message) return c.json({ error: 'message required' }, 400);
 
@@ -2965,8 +2967,9 @@ export function buildDashboardApp(botApi?: Api<RawApi>): Hono {
       return c.json({ error: 'busy', reason: 'already_processing' }, 429);
     }
 
+    const agentId = body?.agentId?.trim() || undefined;
     // Fire-and-forget: response comes via SSE
-    void processMessageFromDashboard(botApi, message);
+    void processMessageFromDashboard(botApi, message, agentId);
     return c.json({ ok: true });
   });
 

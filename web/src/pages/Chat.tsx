@@ -10,7 +10,7 @@ import { formatCost, formatNumber } from '@/lib/format';
 import { showCosts } from '@/lib/theme';
 import { subscribeChatStream, chatStreamConnected, resetUnread } from '@/lib/chat-stream';
 
-interface Turn { role: 'user' | 'assistant'; content: string; source?: string; created_at?: number; photoUrl?: string; photoCaption?: string; }
+interface Turn { role: 'user' | 'assistant'; content: string; source?: string; agentId?: string; created_at?: number; photoUrl?: string; photoCaption?: string; }
 interface Agent { id: string; name: string; running: boolean; }
 
 interface AgentTokens { todayCost: number; todayTurns: number; allTimeCost: number; }
@@ -99,7 +99,7 @@ export function Chat() {
       if (eventName === 'user_message') {
         setTurns((prev) => [...prev, { role: 'user', content: data.content, source: data.source }]);
       } else if (eventName === 'assistant_message') {
-        setTurns((prev) => [...prev, { role: 'assistant', content: data.content, source: data.source }]);
+        setTurns((prev) => [...prev, { role: 'assistant', content: data.content, source: data.source, agentId: data.agentId }]);
         setProcessing(false); setProgressLabel(null);
         health.refresh();
         if (activeAgent !== 'all') agentTokens.refresh();
@@ -131,7 +131,8 @@ export function Chat() {
     if (!message) return;
     setSending(true); setError(null);
     try {
-      const res = await apiPost<{ ok?: boolean; error?: string }>('/api/chat/send', { message });
+      const targetAgent = activeAgent !== 'all' ? activeAgent : undefined;
+      const res = await apiPost<{ ok?: boolean; error?: string }>('/api/chat/send', { message, agentId: targetAgent });
       if (!res.ok && res.error) {
         setError(res.error === 'busy' ? 'A turn is already in flight. Wait for it to finish.' : res.error);
       } else if (!textOverride) {
@@ -340,8 +341,10 @@ function Bubble({ turn }: { turn: Turn }) {
         ) : (
           <div dangerouslySetInnerHTML={{ __html: html || '' }} />
         )}
-        {turn.source === 'dashboard' && !isPhoto && (
-          <div class="text-[9.5px] opacity-60 mt-1 uppercase tracking-wider">via dashboard</div>
+        {!isPhoto && (turn.agentId || turn.source === 'dashboard') && (
+          <div class="text-[9.5px] opacity-60 mt-1 uppercase tracking-wider">
+            {turn.agentId ? turn.agentId : 'via dashboard'}
+          </div>
         )}
       </div>
     </div>
