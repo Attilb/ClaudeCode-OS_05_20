@@ -73,6 +73,7 @@ These are powerful but require extra API keys or services. Each one has its own 
 | **Standup roster picker** | none extra | Drag-reorder, toggle, cap, and rotate `/standup` speakers from the dashboard |
 | **Live Meetings (Daily.co)** | `DAILY_API_KEY` | Send an agent into a Daily.co video room with a Pika avatar that speaks in real time |
 | **WhatsApp bridge** | Puppeteer + QR scan | Highly experimental. Read/send WhatsApp from Telegram |
+| **E2E bug reports** | none extra | Required pre-client-deploy process in [`docs/e2e-bug-reporting-process.md`](docs/e2e-bug-reporting-process.md) |
 
 ---
 
